@@ -1,0 +1,1 @@
+# Model cache placeholder`r`n`r`nFaster-Whisper model cache akan dikelola pada PHASE 3.

@@ -1,0 +1,178 @@
+"use client";
+import { FormEvent, useEffect, useState } from "react";
+import { CheckCircle2, PlugZap, Save, XCircle } from "lucide-react";
+import { Badge, Button, Card, Input, SectionTitle } from "@/components/ui";
+import { getAISettings, saveAISettings, testAISettings } from "@/lib/engine";
+import type { AISettings } from "@/lib/types";
+import { useAppStore } from "@/stores/app-store";
+
+const DEFAULTS = {
+  ollama: { base_url: "http://127.0.0.1:11434", model: "qwen2.5:7b" },
+  "9router": { base_url: "http://127.0.0.1:20128/v1", model: "" },
+} as const;
+
+export default function AISettingsPage() {
+  const token = useAppStore((s) => s.engineToken);
+  const [settings, setSettings] = useState<AISettings | null>(null);
+  const [provider, setProvider] = useState<"ollama" | "9router">("ollama");
+  const [model, setModel] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [temperature, setTemperature] = useState(0.4);
+  const [maxTokens, setMaxTokens] = useState<string>("1024");
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!token) return;
+    getAISettings()
+      .then((data) => {
+        setSettings(data);
+        applyToForm(data);
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat pengaturan AI."));
+  }, [token]);
+
+  function applyToForm(data: AISettings) {
+    setProvider(data.provider);
+    setModel(data.model);
+    setBaseUrl(data.base_url);
+    setTemperature(data.temperature);
+    setMaxTokens(data.max_tokens != null ? String(data.max_tokens) : "");
+    setApiKey("");
+  }
+
+  function changeProvider(next: "ollama" | "9router") {
+    setProvider(next);
+    setBaseUrl(DEFAULTS[next].base_url);
+    setModel(DEFAULTS[next].model);
+    setStatus(null);
+  }
+
+  function payload() {
+    return {
+      provider,
+      model,
+      base_url: baseUrl,
+      api_key: apiKey.trim() ? apiKey.trim() : undefined,
+      temperature: Number(temperature),
+      max_tokens: maxTokens.trim() ? Number(maxTokens) : null,
+    };
+  }
+
+  async function onTest() {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const result = await testAISettings(payload() as Record<string, unknown>);
+      setStatus({ ok: result.available, text: `${result.message}${result.latency_ms ? ` (${result.latency_ms} ms)` : ""}` });
+    } catch (e) {
+      setStatus({ ok: false, text: e instanceof Error ? e.message : "Test koneksi gagal." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onSave(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await saveAISettings(payload() as Record<string, unknown>);
+      setSettings(saved);
+      applyToForm(saved);
+      setStatus({ ok: true, text: "Pengaturan AI tersimpan secara lokal. API key dienkripsi dan tidak ditampilkan kembali." });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Gagal menyimpan pengaturan AI.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <SectionTitle eyebrow="Configuration" title="AI Settings" description="Pilih provider AI untuk analisis transkrip. Transkripsi selalu berjalan lokal dengan Faster-Whisper (Phase 3)." />
+      {error && <Card className="mb-4 border-red-500/30 bg-red-500/5 p-4 text-sm text-red-300">{error}</Card>}
+      {!settings && !error && <Card className="p-5 text-sm text-muted-foreground">{token ? "Memuat pengaturan..." : "Menunggu koneksi Local Engine..."}</Card>}
+      {settings && (
+        <form onSubmit={onSave} className="grid gap-6 xl:grid-cols-[1.4fr_1fr]">
+          <Card className="space-y-5 p-6">
+            <div>
+              <label className="mb-2 block text-sm font-medium">Provider</label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {(["ollama", "9router"] as const).map((item) => (
+                  <button type="button" key={item} onClick={() => changeProvider(item)} className={`rounded-xl border p-4 text-left transition ${provider === item ? "border-primary bg-primary/10" : "border-border hover:bg-muted"}`}>
+                    <p className="font-medium">{item === "ollama" ? "Local LLM (Ollama)" : "9Router (OpenAI-compatible)"}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">{item === "ollama" ? "Berjalan penuh di komputer ini." : "Opsional. Mendukung banyak model via 9Router lokal."}</p>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label className="mb-2 block text-sm font-medium" htmlFor="model">Model ID</label>
+              <Input id="model" value={model} onChange={(e) => setModel(e.target.value)} placeholder={provider === "ollama" ? "qwen2.5:7b" : "contoh: gpt-4o-mini"} />
+              <p className="mt-1 text-xs text-muted-foreground">Dapat diubah bebas sesuai model yang tersedia di provider.</p>
+            </div>
+            <div>
+              <label className="mb-2 block text-sm font-medium" htmlFor="baseUrl">Base URL</label>
+              <Input id="baseUrl" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder={DEFAULTS[provider].base_url} />
+              {provider === "9router" && <p className="mt-1 text-xs text-muted-foreground">Default: http://127.0.0.1:20128/v1</p>}
+            </div>
+            {provider === "9router" && (
+              <div>
+                <label className="mb-2 block text-sm font-medium" htmlFor="apiKey">API Key</label>
+                <Input id="apiKey" type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={settings.api_key_configured ? `Tersimpan: ${settings.api_key_hint ?? "••••"}` : "Masukkan API key 9Router"} />
+                <p className="mt-1 text-xs text-muted-foreground">Dienkripsi dengan Fernet dan disimpan lokal. Kosongkan untuk mempertahankan key yang sudah ada. {settings.api_key_from_env && "Saat ini memakai nilai dari environment."}</p>
+              </div>
+            )}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-2 block text-sm font-medium" htmlFor="temperature">Temperature ({Number(temperature).toFixed(1)})</label>
+                <input id="temperature" type="range" min={0} max={1.5} step={0.1} value={temperature} onChange={(e) => setTemperature(Number(e.target.value))} className="w-full accent-[hsl(var(--primary))]" />
+              </div>
+              <div>
+                <label className="mb-2 block text-sm font-medium" htmlFor="maxTokens">Batas token (opsional)</label>
+                <Input id="maxTokens" type="number" min={1} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} placeholder="1024" />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-3 border-t border-border pt-5">
+              <Button type="submit" disabled={busy}><Save size={15} className="mr-2" /> Simpan Pengaturan</Button>
+              <Button type="button" variant="outline" onClick={onTest} disabled={busy}><PlugZap size={15} className="mr-2" /> Test Connection</Button>
+            </div>
+            {status && (
+              <div className={`flex items-center gap-2 rounded-lg border p-3 text-sm ${status.ok ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300" : "border-amber-500/30 bg-amber-500/10 text-amber-300"}`}>
+                {status.ok ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
+                {status.text}
+              </div>
+            )}
+          </Card>
+          <div className="space-y-6">
+            <Card className="p-6">
+              <h2 className="font-semibold">Status koneksi</h2>
+              <p className="mb-4 mt-1 text-sm text-muted-foreground">Ditampilkan pada dashboard.</p>
+              <div className="space-y-3 text-sm">
+                <Row label="Provider aktif" value={provider === "ollama" ? "Ollama" : "9Router"} />
+                <Row label="API key" value={settings.api_key_configured ? `Tersimpan (${settings.api_key_hint ?? "••••"})` : provider === "9router" ? "Belum diatur" : "Tidak diperlukan"} />
+                <Row label="Status" value={status ? (status.ok ? "Terhubung" : "Tidak tersedia") : "Belum dites"} />
+              </div>
+            </Card>
+            <Card className="p-6 text-sm leading-6 text-muted-foreground">
+              <Badge tone="accent">Catatan keamanan</Badge>
+              <p className="mt-3">API key tidak pernah dikembalikan dalam bentuk penuh oleh Local Engine. Permintaan ke provider dilakukan dari backend lokal, bukan dari browser.</p>
+            </Card>
+          </div>
+        </form>
+      )}
+    </>
+  );
+}
+
+function Row({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-center justify-between border-b border-border pb-2 last:border-0">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="font-medium">{value}</span>
+    </div>
+  );
+}

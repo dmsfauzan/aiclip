@@ -1,0 +1,64 @@
+"""Endpoint job (status, daftar, cancel) + WebSocket progress."""
+from __future__ import annotations
+
+import asyncio
+
+from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
+
+from app.core.security import is_allowed_origin, is_local_host, token_matches
+
+router = APIRouter(tags=["jobs"])
+
+
+@router.get("/jobs")
+def list_jobs(request: Request) -> dict:
+    registry = request.app.state.jobs
+    return {"items": [job.to_dict() for job in registry.list()]}
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: str, request: Request) -> dict:
+    return request.app.state.jobs.get(job_id).to_dict()
+
+
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, request: Request) -> dict:
+    return request.app.state.jobs.cancel(job_id).to_dict()
+
+
+@router.websocket("/ws")
+async def websocket_events(websocket: WebSocket) -> None:
+    settings = websocket.app.state.settings
+    if not is_local_host(websocket.headers.get("host")):
+        await websocket.close(code=4403, reason="Host tidak diizinkan")
+        return
+    if not is_allowed_origin(websocket.headers.get("origin"), settings):
+        await websocket.close(code=4403, reason="Origin tidak diizinkan")
+        return
+    token = websocket.query_params.get("token") or websocket.headers.get("x-engine-token")
+    if not token_matches(token, websocket.app.state.engine_token):
+        await websocket.close(code=4401, reason="Session token tidak valid")
+        return
+
+    await websocket.accept()
+    bus = websocket.app.state.jobs.bus
+    queue = bus.subscribe()
+    try:
+        await websocket.send_json(
+            {
+                "type": "connected",
+                "payload": {"version": websocket.app.state.settings.app_name},
+            }
+        )
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=20.0)
+                await websocket.send_json(event)
+            except asyncio.TimeoutError:
+                await websocket.send_json({"type": "ping", "payload": {}})
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        bus.unsubscribe(queue)

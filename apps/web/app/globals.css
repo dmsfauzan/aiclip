@@ -1,0 +1,27 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --background: 222 28% 7%;
+  --foreground: 210 24% 92%;
+  --muted: 220 19% 14%;
+  --muted-foreground: 215 14% 58%;
+  --card: 222 24% 10%;
+  --card-foreground: 210 24% 92%;
+  --border: 218 22% 18%;
+  --primary: 188 96% 48%;
+  --primary-foreground: 222 30% 7%;
+  --accent: 262 83% 67%;
+  --accent-foreground: 210 24% 96%;
+}
+
+* { @apply border-border; }
+html, body { min-height: 100%; }
+body { @apply bg-background text-foreground antialiased; background-image: radial-gradient(circle at 75% 0%, hsl(188 70% 20% / .10), transparent 32rem), radial-gradient(circle at 0% 100%, hsl(262 70% 30% / .08), transparent 28rem); }
+button, input, textarea, select { font: inherit; }
+::selection { background: hsl(var(--primary) / .3); }
+
+@layer components {
+  .select { @apply w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20; }
+}

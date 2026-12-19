@@ -1,0 +1,32 @@
+# Dependencies / build
+node_modules/
+.next/
+.next-build/
+out/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Tools lokal (diunduh oleh scripts/setup.ps1)
+.tools/
+
+# Runtime data (database, upload, token, kunci enkripsi)
+data/*
+!data/.gitkeep
+output/*
+!output/.gitkeep
+logs/
+
+# Environment
+.env
+.env.local
+local-engine/.env
+apps/web/.env.local
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log

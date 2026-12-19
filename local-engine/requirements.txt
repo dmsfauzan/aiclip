@@ -1,0 +1,18 @@
+# Dependensi runtime local-engine (PHASE 1)
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+pydantic-settings==2.7.0
+sqlalchemy==2.0.36
+cryptography==44.0.0
+httpx==0.28.1
+python-multipart==0.0.20
+pytest==8.3.4
+yt-dlp==2025.1.15
+faster-whisper==1.1.1
+# PyAV 19+ menghapus argumen metadata_errors yang masih dipakai faster-whisper 1.1.1
+av==14.1.0
+requests==2.32.3
+# OpenCV 5.x menghapus cv2.CascadeClassifier; 4.11 sudah mendukung numpy 2
+opencv-python-headless==4.11.0.86
+# YuNet ONNX model is downloaded by setup.ps1 when network is available
