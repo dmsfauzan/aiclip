@@ -1,0 +1,60 @@
+name: E2E (Playwright)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup uv (Python 3.12)
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Create venv & install Python dependencies
+        shell: pwsh
+        run: |
+          uv venv local-engine/.venv --python 3.12
+          uv pip install --python local-engine/.venv/Scripts/python.exe -r local-engine/requirements.txt
+
+      - name: Install FFmpeg into .tools/ffmpeg/bin
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .tools/ffmpeg/bin | Out-Null
+          $zip = ".tools/ffmpeg-release-essentials.zip"
+          curl.exe -L --fail --retry 3 -sS -o $zip "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          Expand-Archive -Path $zip -DestinationPath .tools/ffmpeg/extract -Force
+          $binDir = Get-ChildItem .tools/ffmpeg/extract -Recurse -Directory -Filter bin | Select-Object -First 1
+          Copy-Item (Join-Path $binDir.FullName "ffmpeg.exe") .tools/ffmpeg/bin/ffmpeg.exe -Force
+          Copy-Item (Join-Path $binDir.FullName "ffprobe.exe") .tools/ffmpeg/bin/ffprobe.exe -Force
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Playwright Chromium
+        working-directory: apps/web
+        run: npx playwright install chromium
+
+      - name: Run Playwright E2E (isolated .e2e dirs)
+        working-directory: apps/web
+        run: npx playwright test
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: apps/web/test-results/
+          if-no-files-found: ignore

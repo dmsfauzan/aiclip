@@ -44,9 +44,20 @@ def test_allowed_origin_ok(client, auth_headers):
     assert response.status_code == 200
 
 
+def test_browser_cross_site_fetch_from_allowed_origin_is_accepted(client, auth_headers):
+    # localhost:3000 -> 127.0.0.1:8787 dianggap browser sebagai "cross-site";
+    # request sah tetap diterima selama Origin ada di whitelist dan token valid.
+    headers = {**auth_headers, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"}
+    response = client.get("/api/status", headers=headers)
+    assert response.status_code == 200
+    evil = {**headers, "Origin": "http://evil.example.com"}
+    assert client.get("/api/status", headers=evil).status_code == 403
+    assert client.get("/api/status", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+
+
 def test_websocket_requires_token(client):
-    from starlette.websockets import WebSocketDisconnect
     import pytest
+    from starlette.websockets import WebSocketDisconnect
 
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect("/api/ws?token=wrong-token") as ws:

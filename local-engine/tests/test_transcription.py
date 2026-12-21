@@ -105,8 +105,8 @@ def test_transcription_flow_with_fake_model(client, auth_headers, uploaded_video
 
 
 def test_transcription_manual_language_and_cancel(client, auth_headers, uploaded_video, monkeypatch):
-    from app.transcription import service
     from app.core.errors import AppError
+    from app.transcription import service
 
     fake = _FakeModel()
     monkeypatch.setattr(service, "_load_model", lambda *args, **kwargs: fake)

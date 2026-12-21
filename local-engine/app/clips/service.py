@@ -8,7 +8,13 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.clips.captions import adjust_captions_for_range, generate_captions, validate_captions
 from app.clips.repo import (
-    clip_detail, clip_summary, get_clip_or_404, get_source_video, list_clips, make_caption, merged_style,
+    clip_detail,
+    clip_summary,
+    get_clip_or_404,
+    get_source_video,
+    list_clips,
+    make_caption,
+    merged_style,
 )
 from app.clips.schemas import DEFAULT_CAPTION_STYLE, CaptionStyle, ClipCreate, ClipUpdate
 from app.core.config import get_settings
@@ -91,6 +97,7 @@ def create_manual(session: Session, payload: ClipCreate) -> dict:
         duration=duration,
         aspect_ratio="9:16",
         crop_mode="center",
+        fill_mode="crop",
         caption_style=dict(DEFAULT_CAPTION_STYLE),
         status="draft",
     )
@@ -123,6 +130,7 @@ def create_from_candidate(session: Session, candidate_id: str) -> dict:
         duration=duration,
         aspect_ratio="9:16",
         crop_mode="center",
+        fill_mode="crop",
         caption_style=dict(DEFAULT_CAPTION_STYLE),
         status="draft",
     )
@@ -186,6 +194,10 @@ def update_clip(session: Session, clip_id: str, payload: ClipUpdate) -> dict:
         style = merged_style(clip)
         style.update(partial)
         clip.caption_style = CaptionStyle(**style).model_dump()
+
+    # ---- fill mode: crop (smart/manual crop) atau blur (video utuh di atas latar blur)
+    if provided.get("fill_mode") is not None:
+        clip.fill_mode = provided["fill_mode"]
 
     # ---- crop mode
     if provided.get("crop_mode") is not None:

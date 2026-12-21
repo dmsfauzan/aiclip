@@ -8,11 +8,18 @@ from types import SimpleNamespace
 import pytest
 
 from app.clip_detection.parser import (
-    DraftCandidate, OutputParseError, extract_json, fit_to_target, parse_candidates,
+    DraftCandidate,
+    OutputParseError,
+    extract_json,
+    fit_to_target,
+    parse_candidates,
 )
 from app.clip_detection.prompts import SYSTEM_PROMPT, build_repair_prompt, build_user_prompt
 from app.clip_detection.service import (
-    PRESETS, merge_candidates, overlap_ratio, resolve_options,
+    PRESETS,
+    merge_candidates,
+    overlap_ratio,
+    resolve_options,
 )
 from app.clip_detection.windowing import SegmentView, TranscriptWindow, build_windows
 from app.core.errors import AppError, ValidationAppError

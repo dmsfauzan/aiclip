@@ -100,7 +100,7 @@ export const deleteVideo = async (videoId: string) => {
   const response = await fetch(`${ENGINE_URL}/api/videos/${videoId}`, { method: "DELETE", headers: { "X-Engine-Token": engineToken } });
   if (!response.ok) throw new EngineError("Gagal menghapus video.");
 };
-export const importVideoFromUrl = (projectId: string, data: { url: string; source_type: "direct_url" | "platform"; filename?: string }) =>
+export const importVideoFromUrl = (projectId: string, data: { url: string; source_type: "direct_url" | "platform"; filename?: string; allow_duplicate?: boolean }) =>
   engineFetch<{ job_id: string; source_video_id: string; status: string }>(`/api/projects/${projectId}/videos/from-url`, { method: "POST", body: JSON.stringify(data) });
 export const getImportJob = (jobId: string) => engineFetch<ImportJob>(`/api/video-import-jobs/${jobId}`);
 export const cancelImportJob = (jobId: string) => engineFetch<ImportJob>(`/api/video-import-jobs/${jobId}/cancel`, { method: "POST" });
@@ -129,11 +129,31 @@ export const deleteTranscript = async (transcriptId: string) => {
   if (!response.ok) throw new EngineError("Gagal menghapus transkrip.");
 };
 
+// ---------------------------------------------------------------- reliability (PHASE 7)
+export type WhisperModelInfo = { model: string; downloaded: boolean; bytes: number; estimated_mb: number; loaded: boolean; active: boolean };
+export type BackupInfo = { name: string; bytes: number; modified_at: string; manifest: any };
+export const getStorageSummary = () => engineFetch<any>("/api/storage/summary");
+export const cleanupStorage = (dryRun = false) => engineFetch<{ dry_run: boolean; removed: number; freed_bytes: number; items: Array<{ path: string; bytes: number }> }>("/api/storage/cleanup", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) });
+export const getWhisperModels = () => engineFetch<{ items: WhisperModelInfo[]; available: boolean }>("/api/models/whisper");
+export const downloadWhisperModel = (model: string) => engineFetch<{ job_id: string; model: string }>(`/api/models/whisper/${model}/download`, { method: "POST" });
+export const getBackups = () => engineFetch<{ items: BackupInfo[] }>("/api/storage/backups");
+export const createBackup = () => engineFetch<BackupInfo>("/api/storage/backup", { method: "POST" });
+export const restoreBackup = (name: string) => engineFetch<{ restored: string; manifest: any; tables: number }>(`/api/storage/backups/${encodeURIComponent(name)}/restore`, { method: "POST" });
+export const rotateEngineToken = () => engineFetch<{ token: string; rotated_at: string }>("/api/security/rotate-token", { method: "POST" });
+export const getLogTail = (lines = 200) => engineFetch<{ lines: string[]; count: number }>(`/api/logs/tail?lines=${lines}`);
+export const savePreference = (key: string, value: unknown) => engineFetch<{ items: Record<string, unknown> }>("/api/settings/preferences", { method: "PUT", body: JSON.stringify({ key, value }) });
+async function engineDelete(path: string, fallback: string) {
+  const response = await fetch(`${ENGINE_URL}${path}`, { method: "DELETE", headers: { "X-Engine-Token": engineToken } });
+  if (!response.ok) { const body = await response.json().catch(() => null); throw new EngineError(body?.error?.message || fallback, body?.error?.code); }
+}
+export const deleteWhisperModel = (model: string) => engineDelete(`/api/models/whisper/${model}`, "Gagal menghapus model.");
+export const deleteBackup = (name: string) => engineDelete(`/api/storage/backups/${encodeURIComponent(name)}`, "Gagal menghapus backup.");
+
 /** Upload streaming via XHR agar progres upload nyata dan bisa dibatalkan. */
-export function uploadVideoFile(projectId: string, file: File, onProgress: (ratio: number) => void): { promise: Promise<{ job_id: string }>; abort: () => void } {
+export function uploadVideoFile(projectId: string, file: File, onProgress: (ratio: number) => void, allowDuplicate = false): { promise: Promise<{ job_id: string }>; abort: () => void } {
   const xhr = new XMLHttpRequest();
   const promise = new Promise<{ job_id: string }>((resolve, reject) => {
-    xhr.open("POST", `${ENGINE_URL}/api/projects/${projectId}/videos/upload`);
+    xhr.open("POST", `${ENGINE_URL}/api/projects/${projectId}/videos/upload${allowDuplicate ? "?allow_duplicate=true" : ""}`);
     xhr.setRequestHeader("X-Engine-Token", engineToken);
     xhr.upload.onprogress = (event) => { if (event.lengthComputable) onProgress(event.loaded / event.total); };
     xhr.onload = () => {

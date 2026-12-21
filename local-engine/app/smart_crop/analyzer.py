@@ -7,7 +7,6 @@
 """
 from __future__ import annotations
 
-import math
 import shutil
 import subprocess
 import uuid
@@ -61,13 +60,13 @@ class HaarDetector:
 class YuNetDetector:
     name = "yunet"
 
-    def __init__(self, model_path: Path) -> None:
+    def __init__(self, model_path: Path, score_threshold: float = YUNET_SCORE_THRESHOLD) -> None:
         import cv2
 
         if not model_path.is_file():
             raise FaceDetectorUnavailable("Model YuNet tidak ditemukan.")
         self._cv2 = cv2
-        self._detector = cv2.FaceDetectorYN.create(str(model_path), "", (320, 320), YUNET_SCORE_THRESHOLD, 0.3, 5000)
+        self._detector = cv2.FaceDetectorYN.create(str(model_path), "", (320, 320), float(score_threshold), 0.3, 5000)
 
     def detect(self, image) -> list[tuple[float, float, float, float]]:
         height, width = image.shape[:2]
@@ -92,7 +91,7 @@ def create_detector(model_path: Path | None = None) -> HaarDetector | YuNetDetec
         raise FaceDetectorUnavailable("OpenCV belum terpasang. Jalankan scripts\\setup.ps1.") from exc
     if path and Path(path).is_file():
         try:
-            return YuNetDetector(Path(path))
+            return YuNetDetector(Path(path), score_threshold=settings.face_score_threshold)
         except Exception as exc:
             logger.warning("YuNet gagal dimuat (%s); beralih ke Haar cascade.", exc)
     try:
@@ -102,6 +101,9 @@ def create_detector(model_path: Path | None = None) -> HaarDetector | YuNetDetec
 
 
 # ------------------------------------------------------------------ fokus & plan
+
+
+MIN_FACE_FRACTION = 0.04  # wajah lebih kecil dari 4% lebar/tinggi frame diabaikan (noise latar)
 
 
 def pick_face(
@@ -114,8 +116,12 @@ def pick_face(
         return None
     enriched = []
     for x, y, w, h in boxes:
+        if w < MIN_FACE_FRACTION or h < MIN_FACE_FRACTION:
+            continue  # wajah terlalu kecil / noise
         area = max(0.0, w) * max(0.0, h)
         enriched.append((area, x + w / 2, y + h / 2))
+    if not enriched:
+        return None
     max_area = max(e[0] for e in enriched)
     if previous_focus is None or max_area <= 0:
         best = max(enriched, key=lambda e: e[0])

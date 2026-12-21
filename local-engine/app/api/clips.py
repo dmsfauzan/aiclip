@@ -5,8 +5,7 @@ from fastapi import APIRouter, Depends, Response
 from sqlalchemy.orm import Session
 
 from app.clips import service
-from app.clips.schemas import CaptionStyle, CaptionsReplace, ClipCreate, ClipUpdate
-from app.core.errors import ValidationAppError
+from app.clips.schemas import CaptionsReplace, ClipCreate, ClipUpdate
 from app.storage.db import db_dependency
 
 router = APIRouter(tags=["clips"])
@@ -62,7 +61,6 @@ def post_analyze_crop(clip_id: str, session: Session = Depends(db_dependency)) -
 def clip_editor_options() -> dict:
     """Daftar font & nilai default untuk panel Style di Clip Editor."""
     from app.clips.schemas import ALLOWED_FONTS, DEFAULT_CAPTION_STYLE
-    from app.smart_crop.geometry import ASPECT_RATIOS
 
     return {
         "fonts": ALLOWED_FONTS,

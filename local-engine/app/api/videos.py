@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 from fastapi.responses import FileResponse
@@ -11,13 +10,25 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.schemas import VideoUrlImport
-from app.core.errors import AppError, ValidationAppError
+from app.core.config import get_settings
+from app.core.disk import ensure_free_space
+from app.core.errors import AppError, ConflictError, ValidationAppError
 from app.core.paths import sanitize_filename, validate_extension, validate_managed_path
 from app.storage.db import db_dependency
 from app.storage.models import SourceVideo, Transcript
 from app.video_import import (
-    ImportRequest, VIDEO_EXTENSIONS, _cleanup, _max_bytes, _source_dir, delete_video,
-    ensure_project, process_upload, process_url, source_to_dict, validate_project_id, validate_remote_url,
+    VIDEO_EXTENSIONS,
+    ImportRequest,
+    _cleanup,
+    _max_bytes,
+    _source_dir,
+    delete_video,
+    ensure_project,
+    process_upload,
+    process_url,
+    source_to_dict,
+    validate_project_id,
+    validate_remote_url,
 )
 
 router = APIRouter(tags=["videos"])
@@ -27,11 +38,28 @@ def _new_job(request: Request, job_type: str):
     return request.app.state.jobs.create(job_type, "Menunggu import video")
 
 
+def _ensure_import_slot(request: Request) -> None:
+    """Tegakkan batas MAX_CONCURRENT_IMPORTS berdasarkan job import aktif."""
+    settings = get_settings()
+    active = sum(
+        1 for job in request.app.state.jobs.list()
+        if job.job_type == "video_import" and job.status.value in {"pending", "processing"}
+    )
+    if active >= settings.max_concurrent_imports:
+        raise ConflictError(
+            "IMPORT_BUSY",
+            f"Masih ada {active} import yang berjalan (maksimal {settings.max_concurrent_imports}). Tunggu salah satu selesai lalu coba lagi.",
+        )
+
+
 @router.post("/projects/{project_id}/videos/upload")
-async def upload_video(project_id: str, request: Request, file: UploadFile = File(...)) -> dict:
+async def upload_video(project_id: str, request: Request, allow_duplicate: bool = False, file: UploadFile = File(...)) -> dict:
     ensure_project(project_id)
+    _ensure_import_slot(request)
+    settings = get_settings()
     filename = sanitize_filename(file.filename or "video.mp4", default="video.mp4")
     validate_extension(filename, VIDEO_EXTENSIONS)
+    ensure_free_space(file.size or 0, path=settings.data_path, reserve_mb=settings.disk_reserve_mb)
     video_id = uuid.uuid4().hex
     job = _new_job(request, "video_import")
     destination = _source_dir(project_id, video_id) / filename
@@ -42,6 +70,8 @@ async def upload_video(project_id: str, request: Request, file: UploadFile = Fil
                 bytes_written += len(chunk)
                 if bytes_written > _max_bytes():
                     raise ValidationAppError("VIDEO_TOO_LARGE", "Ukuran video melebihi batas konfigurasi.")
+                if bytes_written % (8 * 1024 * 1024) < len(chunk):
+                    ensure_free_space(0, path=settings.data_path, reserve_mb=settings.disk_reserve_mb)
                 output.write(chunk)
     except Exception:
         destination.unlink(missing_ok=True)
@@ -49,18 +79,20 @@ async def upload_video(project_id: str, request: Request, file: UploadFile = Fil
         raise
     finally:
         await file.close()
-    asyncio.create_task(process_upload(project_id, video_id, destination, filename, file.content_type, request.app.state.jobs, job.id))
+    asyncio.create_task(process_upload(project_id, video_id, destination, filename, file.content_type, request.app.state.jobs, job.id, allow_duplicate))
     return {"job_id": job.id, "source_video_id": video_id, "status": "pending", "filename": filename}
 
 
 @router.post("/projects/{project_id}/videos/from-url")
 async def import_video_url(project_id: str, payload: VideoUrlImport, request: Request) -> dict:
     ensure_project(project_id)
+    _ensure_import_slot(request)
     source_type = payload.source_type
     validate_remote_url(payload.url)
     video_id = uuid.uuid4().hex
     job = _new_job(request, "video_import")
-    asyncio.create_task(process_url(project_id, video_id, ImportRequest(project_id, source_type, payload.url, payload.filename), request.app.state.jobs, job.id))
+    import_request = ImportRequest(project_id, source_type, payload.url, payload.filename, payload.allow_duplicate)
+    asyncio.create_task(process_url(project_id, video_id, import_request, request.app.state.jobs, job.id))
     return {"job_id": job.id, "source_video_id": video_id, "status": "pending", "source_type": source_type}
 
 

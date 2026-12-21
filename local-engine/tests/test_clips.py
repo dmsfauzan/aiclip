@@ -3,11 +3,11 @@ from __future__ import annotations
 import time
 
 import pytest
+from pydantic import ValidationError
 
 from app.clips.captions import adjust_captions_for_range, generate_captions, validate_captions
 from app.clips.schemas import DEFAULT_CAPTION_STYLE, CaptionStyle
 from app.core.errors import ValidationAppError
-
 
 # ------------------------------------------------------------------ unit: captions
 
@@ -107,7 +107,7 @@ def test_caption_style_validation_and_defaults():
         {"margin_v": 1},
         {"position": "left"},
     ):
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             CaptionStyle(**kwargs)
 
 

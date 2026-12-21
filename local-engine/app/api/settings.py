@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from app.ai.config import AISettingsUpdate, AIHealthResponse
+from app.ai.config import AIHealthResponse, AISettingsUpdate
 from app.ai.manager import AIProviderManager
 from app.api.schemas import PreferenceUpdate
 from app.core.config import get_settings

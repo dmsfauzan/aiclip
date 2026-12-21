@@ -16,3 +16,6 @@ requests==2.32.3
 # OpenCV 5.x menghapus cv2.CascadeClassifier; 4.11 sudah mendukung numpy 2
 opencv-python-headless==4.11.0.86
 # YuNet ONNX model is downloaded by setup.ps1 when network is available
+alembic==1.14.1
+# Dev/CI tooling (lint)
+ruff==0.8.6

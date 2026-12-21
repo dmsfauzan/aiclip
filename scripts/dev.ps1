@@ -58,7 +58,7 @@ if (-not $NoEngine) {
     Write-Host "Menjalankan Local Engine di http://127.0.0.1:8787 ..." -ForegroundColor Cyan
     Start-Process -FilePath "powershell.exe" `
         -WorkingDirectory $EngineDir `
-        -ArgumentList @("-NoExit", "-Command", "`$Host.UI.RawUI.WindowTitle='AI Clipper - Local Engine'; & '$Python' -m uvicorn app.main:app --host 127.0.0.1 --port 8787")
+        -ArgumentList @("-NoExit", "-Command", "`$Host.UI.RawUI.WindowTitle='AI Clipper - Local Engine'; & '$Python' -m uvicorn app.main:app --host 127.0.0.1 --port 8787 --no-access-log")
 }
 
 if (-not $NoWeb) {

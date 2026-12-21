@@ -57,6 +57,12 @@ def model_loaded(model_name: str) -> bool:
     return key in _model_cache
 
 
+def loaded_model_names() -> list[str]:
+    """Nama model yang saat ini dimuat di memori (cache proses)."""
+    with _cache_lock:
+        return sorted({key[0] for key in _model_cache})
+
+
 def _format_ts(seconds: float) -> str:
     total = int(max(0, seconds))
     return f"{total // 60:02d}:{total % 60:02d}"

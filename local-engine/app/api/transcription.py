@@ -13,8 +13,13 @@ from app.core.jobs import JobStatus
 from app.storage.db import db_dependency
 from app.storage.models import SourceVideo
 from app.transcription.service import (
-    LANGUAGES, WHISPER_MODELS, delete_transcript, get_latest_transcript, is_available,
-    model_loaded, process_transcription,
+    LANGUAGES,
+    WHISPER_MODELS,
+    delete_transcript,
+    get_latest_transcript,
+    is_available,
+    model_loaded,
+    process_transcription,
 )
 
 router = APIRouter(tags=["transcription"])

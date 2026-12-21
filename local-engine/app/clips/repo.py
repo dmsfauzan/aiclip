@@ -38,6 +38,7 @@ def clip_summary(clip: Clip) -> dict:
         "duration": clip.duration,
         "aspect_ratio": clip.aspect_ratio,
         "crop_mode": clip.crop_mode,
+        "fill_mode": getattr(clip, "fill_mode", "crop"),
         "status": clip.status,
         "caption_count": len(clip.captions) if "captions" in clip.__dict__ else 0,
         "has_crop_plan": bool(clip.crop_data),

@@ -6,10 +6,21 @@ import pytest
 
 from app.core.errors import ValidationAppError
 from app.smart_crop.analyzer import (
-    _fill_and_clamp, analyze_crop_plan, build_crop_plan, create_detector, pick_face,
+    _fill_and_clamp,
+    analyze_crop_plan,
+    build_crop_plan,
+    create_detector,
+    pick_face,
 )
 from app.smart_crop.geometry import (
-    ASPECT_RATIOS, build_face_plan, center_plan, clamp_top_left, crop_at, crop_size, plan_brief, target_dimensions,
+    ASPECT_RATIOS,
+    build_face_plan,
+    center_plan,
+    clamp_top_left,
+    crop_at,
+    crop_size,
+    plan_brief,
+    target_dimensions,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]

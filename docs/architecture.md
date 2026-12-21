@@ -1,6 +1,6 @@
 # Architecture — AI Video Clipper (Local-First)
 
-Status: **PHASE 1–6 selesai** — Foundation, Video Processing, Transcription, AI Clip Detection, Clip Editor + Subtitle + Smart Crop, dan Rendering FFmpeg. Dokumen ini menjelaskan arsitektur yang sudah dibangun dan arah pengembangan berikutnya.
+Status: **PHASE 1–7 selesai** — Foundation, Video Processing, Transcription, AI Clip Detection, Clip Editor + Subtitle + Smart Crop, Rendering FFmpeg, serta Polish & Reliability (realtime, storage/model manager, backup/restore, Alembic, hardening, CI + E2E). Dokumen ini menjelaskan arsitektur yang sudah dibangun dan arah pengembangan berikutnya.
 
 ## 1. Prinsip
 
@@ -112,6 +112,13 @@ Semua endpoint di bawah `/api`. Selain `/api/health`, wajib header `X-Engine-Tok
 | DELETE | `/api/render/outputs/{id}` | Hapus baris output + file di `output/` |
 | GET | `/api/render/outputs/{id}/file` | Stream output MP4 (Range; `?token=` untuk `<video>`) |
 | GET | `/api/render/outputs/{id}/download` | Unduh attachment |
+| GET | `/api/storage/summary` | Ukuran folder data/output/logs, DB, disk bebas/terpakai |
+| POST | `/api/storage/cleanup` | Hapus file sementara yatim (`dry_run` opsional) |
+| GET | `/api/storage/backups` · POST `/api/storage/backup` · DELETE `/api/storage/backups/{name}` | Kelola backup zip database |
+| POST | `/api/storage/backups/{name}/restore` | Pulihkan database (ditolak bila ada job aktif / model termuat) |
+| GET | `/api/models/whisper` · POST `/api/models/whisper/{model}/download` · DELETE `/api/models/whisper/{model}` | Kelola model Whisper di disk |
+| POST | `/api/security/rotate-token` | Rotasi session token engine |
+| GET | `/api/logs/tail?lines=200` | Log engine terbaru (token/API key diredaksi) |
 
 Format error seragam:
 
@@ -251,6 +258,18 @@ worker (thread via asyncio.to_thread):
 - **Antrean & recovery**: `RenderQueue` dibuat di lifespan; `RenderJob.status` disimpan di SQLite sehingga riwayat persisten. Saat startup `recover_stale_render_jobs()` menghapus `data/work/render` dan menandai job `pending`/`processing` sebagai `failed` (`ENGINE_RESTARTED`).
 - **Hapus**: riwayat (`DELETE /api/render/jobs/{id}`) menolak job aktif (`409 RENDER_JOB_ACTIVE`) dan tidak menyentuh file; output (`DELETE /api/render/outputs/{id}`) menghapus baris + file hanya bila path tervalidasi berada di dalam `output/`.
 
+## 4f. Reliability & Polish (PHASE 7)
+
+- **Realtime**: `EventBus` → `/api/ws` (token + Host/Origin divalidasi) → `apps/web/lib/ws.ts` (reconnect backoff) → Zustand `applyJobEvent` (`jobEvents`, `jobTick`, `renderTick`). Render Queue memuat ulang segera saat event `render`; saat WS connected interval polling fallback dilonggarkan ke 5 dtk. Job terminal tipe `render`/`video_import`/`model_download` memicu toast + notifikasi browser/bunyi (preferensi `notifications_enabled`, `notification_sound` di `local_preferences`).
+- **Storage & model manager** (`app/api/reliability.py`): ukuran folder via `directory_size`; cleanup hanya menyentuh `work/render`, `work/crops`, work/thumbnail/upload yang tidak lagi punya baris video/project di DB. Model Whisper mengikuti layout cache Hugging Face `data/models/models--Systran--faster-whisper-{model}`; unduhan memakai `faster_whisper.utils.download_model(cache_dir=…)` di thread + polling ukuran folder untuk progres; model yang ada di `_model_cache` proses tidak bisa dihapus (`MODEL_IN_USE`).
+- **Disk guard** (`app/core/disk.py`): `ensure_free_space(needed, reserve_mb=DISK_RESERVE_MB)` dipakai upload (ukuran file + cek berkala tiap 8 MB), URL (Content-Length + cek tiap 16 MB), yt-dlp, model, dan render (estimasi `durasi × 1,5 MB/dtk × 1,2 + 200 MB`, batch dijumlahkan). Kegagalan → `422 INSUFFICIENT_DISK_SPACE`.
+- **Duplikat & concurrency**: setelah SHA-256 dihitung, `video_import._find_duplicate_checksum()` mencari video lain; tanpa `allow_duplicate` job gagal `DUPLICATE_VIDEO` (pesan memuat project & nama file) dan file baru dibersihkan; UI mengonfirmasi lalu mengirim ulang dengan `allow_duplicate=true`. `_ensure_import_slot()` menolak `409 IMPORT_BUSY` bila jumlah job `video_import` aktif ≥ `MAX_CONCURRENT_IMPORTS`.
+- **Alembic**: `init_db()` memanggil `run_migrations(url)` — bila tabel `projects` ada tetapi `alembic_version` belum ada, DB di-`stamp("0001_baseline")` lalu `upgrade("head")`; DB baru langsung `upgrade("head")`. Revisi: `0001_baseline` (11 tabel PHASE 1–6), `0002_clip_fill_mode` (`clips.fill_mode` default `crop`). Recovery data (`transcripts` processing → failed) tetap di `_recover_stale_state`.
+- **Backup/restore**: snapshot memakai `sqlite3.Connection.backup()` (aman saat WAL aktif); zip berisi `aiclip.db` + `manifest.json` (`app_version`, `created_at`, `schema_revision`, `counts`). Restore memvalidasi nama (harus di `data/backups`, `.zip`), menolak bila ada job aktif/antre atau model termuat, memeriksa isi zip (tanpa path traversal; ada `aiclip.db` dengan tabel `projects`), membuat backup `pre-restore-*.zip`, lalu `dispose_db()` → hapus `-wal/-shm` → `os.replace` → `init_db()` (upgrade). File media tidak disentuh.
+- **Keamanan**: `secure_secret_file()` menjalankan `icacls /inheritance:r /grant:r <user>:F` (fallback `chmod 600`); `rotate_token()` menulis file via file sementara + `os.replace`; access log uvicorn dimatikan di `scripts/dev.ps1` (`--no-access-log`); middleware engine menambahkan `X-Frame-Options: DENY` dan `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`. `Sec-Fetch-Site: cross-site` tidak ditolak karena fetch sah `localhost:3000 → 127.0.0.1:8787` selalu cross-site; CSRF dicegah lewat whitelist Origin + token.
+- **Fill mode blur**: `clips.fill_mode="blur"` → builder memakai graph `split → bg scale-increase+crop+boxblur → fg scale-decrease → overlay tengah → subtitles`; `crop_data` diabaikan. Preview editor menampilkan video `object-contain` di atas video kedua yang di-blur dan disinkronkan waktunya.
+- **QA**: `local-engine/ruff.toml` + `apps/web/eslint.config.mjs`; Playwright menjalankan engine & Next dev terisolasi lewat `scripts/e2e-server.ps1` (env `DATA_DIR/OUTPUT_DIR/LOGS_DIR` = `.e2e/*`, `ENGINE_TOKEN` tetap) sehingga `data/` pengguna tidak tersentuh.
+
 ## 5. Database
 
 SQLite di `data/aiclip.db` (WAL). Tabel: `projects`, `source_videos`, `transcripts`, `transcript_segments`, `clip_candidates`, `clips`, `clip_captions`, `render_jobs`, `render_outputs`, `ai_settings`, `local_preferences`.
@@ -260,7 +279,8 @@ Keputusan penting:
 - File video/render disimpan di disk (`data/uploads`, `data/work`, `output/`); DB hanya menyimpan path tervalidasi + metadata.
 - `clips` (PHASE 5) menyimpan `caption_style` (JSON) dan `crop_data` (JSON: geometri + keyframe fokus) serta `crop_analyzed_at` (kolom ditambahkan lewat migrasi ringan). `clip_captions` menyimpan `sort_order`, `start_time`, `end_time` relatif terhadap awal klip, `text`, `edited`.
 - `source_videos` (PHASE 2) menyimpan `source_type` (`upload`/`direct_url`/`platform`), `source_url`, `checksum_sha256`, `mime_type`, `status` (`ready`/`failed`), `audio_status` (`ready`/`unavailable`), dan `raw_metadata` (JSON FFprobe).
-- Perubahan skema setelah PHASE 1 diterapkan lewat migrasi ringan idempoten (`ALTER TABLE ADD COLUMN` untuk kolom yang belum ada) di `storage/db.py`; Alembic tetap direncanakan saat skema stabil.
+- Sejak PHASE 7 skema dikelola **Alembic** (`local-engine/alembic/versions/`): `0001_baseline` + `0002_clip_fill_mode`; `storage/db.py::run_migrations()` menangani DB baru maupun DB lama (stamp baseline). Menambah kolom baru = revisi baru (`alembic revision`) lalu restart engine.
+- `clips.fill_mode` (`crop` | `blur`, default `crop`) ditambahkan pada PHASE 7.
 - `transcript_segments` menyimpan `start_time`, `end_time`, `text` sesuai kebutuhan transkripsi.
 - `clip_candidates` menyimpan `title`, `hook`, `reason`, `score`, `transcript_text`, provider & model agar hasil AI dapat diaudit.
 - `ai_settings` satu baris (`id=1`); API key disimpan terenkripsi Fernet.

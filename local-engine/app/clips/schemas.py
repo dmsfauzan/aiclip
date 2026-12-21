@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 AspectRatio = Literal["9:16", "1:1", "16:9"]
 CaptionPosition = Literal["top", "middle", "bottom"]
 CropMode = Literal["center", "face"]
+FillMode = Literal["crop", "blur"]
 
 ALLOWED_FONTS = ["Arial", "Impact", "Segoe UI", "Verdana", "Tahoma", "Georgia", "Trebuchet MS"]
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -71,6 +72,7 @@ class ClipUpdate(BaseModel):
     aspect_ratio: AspectRatio | None = None
     caption_style: CaptionStyle | None = None
     crop_mode: CropMode | None = None
+    fill_mode: FillMode | None = None
 
     @field_validator("title")
     @classmethod

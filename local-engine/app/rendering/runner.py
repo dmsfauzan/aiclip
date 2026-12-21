@@ -5,7 +5,6 @@ import json
 import shutil
 import subprocess
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import select
@@ -91,6 +90,7 @@ def _snapshot(render_job_id: str) -> dict:
         duration = float(clip.duration or (clip.end_time - clip.start_time))
         start_time = float(clip.start_time)
         has_audio = bool(video.has_audio)
+        fill_mode = getattr(clip, "fill_mode", "crop") or "crop"
         output_filename = job.output_filename
 
     workdir = settings.data_path / "work" / "render" / render_job_id
@@ -103,7 +103,7 @@ def _snapshot(render_job_id: str) -> dict:
     spec = RenderSpec(
         source_path=Path(source_path), workdir=workdir, output_temp=workdir / "render.mp4", ass_filename=ass_filename,
         start_time=start_time, duration=duration, preset=preset, crop_w=crop_w, crop_h=crop_h,
-        crop_x_expr=x_expr, crop_y_expr=y_expr, has_audio=has_audio,
+        crop_x_expr=x_expr, crop_y_expr=y_expr, has_audio=has_audio, fill_mode=fill_mode if fill_mode in {"crop", "blur"} else "crop",
         crf=int(settings.render_crf), x264_preset=settings.render_x264_preset, audio_bitrate=settings.render_audio_bitrate,
     )
     return {"spec": spec, "workdir": workdir, "duration": duration, "output_filename": output_filename, "preset": preset}
@@ -290,7 +290,7 @@ def run_render(render_job_id: str, jobs: JobRegistry) -> None:
     except AppError as exc:
         logger.warning("Render job %s gagal: %s — %s", render_job_id, exc.code, exc.message)
         _fail(render_job_id, jobs, exc.code, exc.message)
-    except Exception as exc:  # pragma: no cover - pengaman terakhir
+    except Exception:  # pragma: no cover - pengaman terakhir
         logger.exception("Render job %s gagal tak terduga", render_job_id)
         _fail(render_job_id, jobs, "RENDER_FAILED", "Render gagal karena kesalahan internal. Periksa logs\\engine.log.")
     finally:

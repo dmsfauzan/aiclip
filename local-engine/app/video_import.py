@@ -15,7 +15,6 @@ import re
 import socket
 import subprocess
 import time
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -23,6 +22,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.core.config import get_settings
+from app.core.disk import ensure_free_space
 from app.core.errors import AppError, ValidationAppError
 from app.core.jobs import JobRegistry
 from app.core.logging import get_logger
@@ -44,6 +44,30 @@ class ImportRequest:
     source_type: str
     source_url: str | None = None
     filename: str | None = None
+    allow_duplicate: bool = False
+
+
+def _find_duplicate_checksum(checksum: str) -> dict | None:
+    """Cari video lain dengan isi identik (SHA-256) untuk mencegah impor ganda tanpa sadar."""
+    from sqlalchemy import select
+
+    with session_scope() as session:
+        row = session.execute(
+            select(SourceVideo, Project.name)
+            .join(Project, Project.id == SourceVideo.project_id)
+            .where(SourceVideo.checksum_sha256 == checksum)
+            .order_by(SourceVideo.imported_at.asc())
+            .limit(1)
+        ).first()
+        if row is None:
+            return None
+        video, project_name = row
+        return {
+            "existing_video_id": video.id,
+            "existing_project_id": video.project_id,
+            "existing_project_name": project_name,
+            "existing_filename": video.original_filename,
+        }
 
 
 def _max_bytes() -> int:
@@ -295,6 +319,7 @@ async def _download_direct(url: str, destination: Path, job_id: str, jobs: JobRe
                         raise ValidationAppError("VIDEO_TOO_LARGE", "Ukuran video melebihi batas konfigurasi.")
                     if not _is_probably_video(content_type, filename or current):
                         raise ValidationAppError("NOT_A_VIDEO", "URL tidak menunjuk ke file video yang didukung.")
+                    ensure_free_space(total or 64 * 1024 * 1024, path=destination.parent, reserve_mb=settings.disk_reserve_mb)
                     downloaded = 0
                     started = time.monotonic()
                     with destination.open("wb") as handle:
@@ -303,6 +328,9 @@ async def _download_direct(url: str, destination: Path, job_id: str, jobs: JobRe
                             downloaded += len(chunk)
                             if downloaded > _max_bytes():
                                 raise ValidationAppError("VIDEO_TOO_LARGE", "Ukuran video melebihi batas konfigurasi.")
+                            if downloaded % (16 * 1024 * 1024) < len(chunk):
+                                remaining = max(0, total - downloaded) if total else 32 * 1024 * 1024
+                                ensure_free_space(remaining, path=destination.parent, reserve_mb=settings.disk_reserve_mb)
                             handle.write(chunk)
                             if total:
                                 jobs.update_progress(job_id, 5 + downloaded / total * 65, f"Mengunduh video ({downloaded / 1048576:.1f} / {total / 1048576:.1f} MB)")
@@ -320,6 +348,7 @@ def _run_ytdlp(url: str, destination: Path, job_id: str, jobs: JobRegistry) -> s
     settings = get_settings()
     if not settings.enable_ytdlp_import:
         raise AppError("PLATFORM_IMPORT_DISABLED", "Import platform URL dinonaktifkan di konfigurasi.", 403)
+    ensure_free_space(min(_max_bytes(), 1024 * 1024 * 1024), path=destination, reserve_mb=settings.disk_reserve_mb)
     python = os.sys.executable
     output_template = str(destination / "source.%(ext)s")
     command = [python, "-m", "yt_dlp", "--no-playlist", "--no-part", "--restrict-filenames", "--max-filesize", f"{settings.max_video_size_mb}M", "-f", f"bestvideo[height<={settings.ytdlp_max_height}]+bestaudio/best[height<={settings.ytdlp_max_height}]", "--merge-output-format", "mp4", "-o", output_template, url]
@@ -347,7 +376,7 @@ def _run_ytdlp(url: str, destination: Path, job_id: str, jobs: JobRegistry) -> s
     return files[0].name
 
 
-async def process_existing_file(project_id: str, video_id: str, source: Path, filename: str, source_type: str, source_url: str | None, mime_type: str | None, jobs: JobRegistry, job_id: str) -> dict:
+async def process_existing_file(project_id: str, video_id: str, source: Path, filename: str, source_type: str, source_url: str | None, mime_type: str | None, jobs: JobRegistry, job_id: str, allow_duplicate: bool = False) -> dict:
     try:
         settings = get_settings()
         jobs.mark_processing(job_id, "Memvalidasi video...")
@@ -357,6 +386,16 @@ async def process_existing_file(project_id: str, video_id: str, source: Path, fi
         metadata = parse_probe(probe, filename, source)
         jobs.update_progress(job_id, 80, "Video valid, memproses metadata...")
         checksum = await asyncio.to_thread(_hash_file, source, job_id, jobs)
+        if not allow_duplicate:
+            duplicate = await asyncio.to_thread(_find_duplicate_checksum, checksum)
+            if duplicate is not None:
+                raise AppError(
+                    "DUPLICATE_VIDEO",
+                    f"Video dengan isi yang sama sudah ada di project \"{duplicate['existing_project_name']}\" "
+                    f"({duplicate['existing_filename']}). Tetap impor untuk menambahkan salinan.",
+                    409,
+                    duplicate,
+                )
         thumb, audio_status = await asyncio.to_thread(_run_media_postprocess, video_id, source, metadata["duration_seconds"], metadata["has_audio"], job_id, jobs)
         result = await asyncio.to_thread(_persist_source, project_id, source_type, source_url, metadata, checksum, mime_type, thumb, audio_status, video_id)
         jobs.complete(job_id, {"source_video": result}, "Import video selesai")
@@ -375,9 +414,9 @@ async def process_existing_file(project_id: str, video_id: str, source: Path, fi
         return None
 
 
-async def process_upload(project_id: str, video_id: str, source: Path, filename: str, mime_type: str | None, jobs: JobRegistry, job_id: str) -> None:
+async def process_upload(project_id: str, video_id: str, source: Path, filename: str, mime_type: str | None, jobs: JobRegistry, job_id: str, allow_duplicate: bool = False) -> None:
     try:
-        await process_existing_file(project_id, video_id, source, filename, "upload", None, mime_type, jobs, job_id)
+        await process_existing_file(project_id, video_id, source, filename, "upload", None, mime_type, jobs, job_id, allow_duplicate)
     except AppError:
         # Job sudah ditandai gagal/dibatalkan dan file sudah dibersihkan.
         logger.warning("Upload video %s gagal diproses", video_id)
@@ -396,7 +435,7 @@ async def process_url(project_id: str, video_id: str, request: ImportRequest, jo
             filename = _safe_remote_filename(request.source_url or "", request.filename)
             source = destination_dir / filename
             mime = await _download_direct(request.source_url or "", source, job_id, jobs, request.filename)
-        await process_existing_file(project_id, video_id, source, filename, request.source_type, request.source_url, mime, jobs, job_id)
+        await process_existing_file(project_id, video_id, source, filename, request.source_type, request.source_url, mime, jobs, job_id, request.allow_duplicate)
     except AppError as exc:
         _cleanup(video_id, project_id)
         if exc.code == "IMPORT_CANCELLED":

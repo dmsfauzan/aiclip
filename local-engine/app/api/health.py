@@ -68,9 +68,9 @@ async def health() -> dict:
 
 @router.get("/status")
 async def status(request: Request, session: Session = Depends(db_dependency)) -> dict:
-    from app.transcription.service import is_available as whisper_is_available
-
     import importlib.util
+
+    from app.transcription.service import is_available as whisper_is_available
 
     settings = get_settings()
     whisper_available = whisper_is_available()

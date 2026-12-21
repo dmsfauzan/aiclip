@@ -27,9 +27,10 @@ def _fernet() -> Fernet:
         key_bytes = Fernet.generate_key()
         path.write_bytes(key_bytes)
     try:
-        import os
-        os.chmod(path, 0o600)
-    except OSError:
+        from app.core.security import secure_secret_file
+
+        secure_secret_file(path)
+    except Exception:  # pragma: no cover
         pass
     return Fernet(key_bytes)
 

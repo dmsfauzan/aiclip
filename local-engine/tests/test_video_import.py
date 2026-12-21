@@ -18,7 +18,6 @@ from app.video_import import (
     validate_remote_url,
 )
 
-
 # ------------------------------------------------------------------ unit: URL
 
 

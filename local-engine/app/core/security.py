@@ -40,29 +40,63 @@ def _hostname_from_host_header(host: str) -> str:
     return host.split(":", 1)[0]
 
 
-def load_or_create_token(settings: Settings | None = None) -> str:
+def secure_secret_file(path: Path) -> None:
+    """Batasi akses file rahasia ke user saat ini (ACL Windows via icacls, fallback chmod)."""
+    try:
+        if os.name == "nt":
+            import getpass
+            import subprocess
+
+            user = getpass.getuser()
+            subprocess.run(
+                ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
+                capture_output=True, timeout=15, shell=False, check=False,
+            )
+        else:
+            os.chmod(path, 0o600)
+    except Exception as exc:  # pragma: no cover - kebijakan OS/OneDrive bisa menolak
+        logger.warning("Gagal memperketat ACL %s: %s", path, exc)
+
+
+def _write_token_file(token_file: Path, token: str) -> None:
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    temp = token_file.with_suffix(".tmp")
+    temp.write_text(json.dumps({"token": token}), encoding="utf-8")
+    secure_secret_file(temp)
+    os.replace(temp, token_file)
+    secure_secret_file(token_file)
+
+
+def rotate_token(settings: Settings | None = None) -> str:
+    """Buat session token baru, tulis atomik ke file, kembalikan nilainya."""
+    settings = settings or get_settings()
+    token = secrets.token_urlsafe(48)
+    _write_token_file(settings.token_file, token)
+    logger.info("Session token dirotasi (%s)", settings.token_file)
+    return token
+
+
+def load_or_create_token(settings: Settings | None = None, *, rotate: bool = False) -> str:
     """Ambil session token engine dari env atau file lokal."""
     settings = settings or get_settings()
     if settings.engine_token:
         return settings.engine_token.strip()
 
     token_file: Path = settings.token_file
+    if rotate:
+        return rotate_token(settings)
     if token_file.is_file():
         try:
             data = json.loads(token_file.read_text(encoding="utf-8"))
             token = data.get("token", "")
             if isinstance(token, str) and len(token) >= 32:
+                secure_secret_file(token_file)
                 return token
         except (OSError, ValueError):
             logger.warning("File token rusak, membuat token baru.")
 
     token = secrets.token_urlsafe(48)
-    token_file.parent.mkdir(parents=True, exist_ok=True)
-    token_file.write_text(json.dumps({"token": token}), encoding="utf-8")
-    try:
-        os.chmod(token_file, 0o600)
-    except OSError:  # pragma: no cover - Windows bisa menolak chmod
-        pass
+    _write_token_file(token_file, token)
     logger.info("Session token baru dibuat di %s", token_file)
     return token
 
@@ -108,9 +142,11 @@ class LocalOnlyMiddleware(BaseHTTPMiddleware):
             logger.warning("Menolak Origin tidak dikenal: %s", origin)
             return forbidden("ORIGIN_NOT_ALLOWED", "Origin frontend tidak diizinkan.")
 
-        # 3. Cross-site request dari browser
-        if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
-            return forbidden("CROSS_SITE_BLOCKED", "Permintaan lintas situs ditolak.")
+        # 3. Catatan: frontend di http://localhost:3000 memanggil engine di
+        #    http://127.0.0.1:8787 — browser menganggapnya lintas situs sehingga
+        #    Sec-Fetch-Site bernilai "cross-site" untuk request yang sah. Karena itu
+        #    proteksi CSRF mengandalkan whitelist Origin (langkah 2) + session token
+        #    (langkah 4), bukan penolakan Sec-Fetch-Site secara membabi buta.
 
         # 4. Session token
         path = request.url.path.rstrip("/") or "/"
@@ -127,6 +163,8 @@ class LocalOnlyMiddleware(BaseHTTPMiddleware):
 
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
         return response

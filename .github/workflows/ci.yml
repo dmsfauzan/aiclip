@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup uv (Python 3.12)
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Create venv & install Python dependencies
+        shell: pwsh
+        run: |
+          uv venv local-engine/.venv --python 3.12
+          uv pip install --python local-engine/.venv/Scripts/python.exe -r local-engine/requirements.txt
+
+      - name: Install FFmpeg into .tools/ffmpeg/bin
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .tools/ffmpeg/bin | Out-Null
+          $zip = ".tools/ffmpeg-release-essentials.zip"
+          curl.exe -L --fail --retry 3 -sS -o $zip "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          Expand-Archive -Path $zip -DestinationPath .tools/ffmpeg/extract -Force
+          $binDir = Get-ChildItem .tools/ffmpeg/extract -Recurse -Directory -Filter bin | Select-Object -First 1
+          Copy-Item (Join-Path $binDir.FullName "ffmpeg.exe") .tools/ffmpeg/bin/ffmpeg.exe -Force
+          Copy-Item (Join-Path $binDir.FullName "ffprobe.exe") .tools/ffmpeg/bin/ffprobe.exe -Force
+          & .tools/ffmpeg/bin/ffmpeg.exe -version | Select-Object -First 1
+
+      - name: Ruff lint (backend)
+        working-directory: local-engine
+        shell: pwsh
+        run: |
+          ./.venv/Scripts/ruff.exe check app tests alembic
+
+      - name: Pytest (backend, termasuk render FFmpeg nyata)
+        shell: pwsh
+        run: |
+          local-engine/.venv/Scripts/python.exe -m pytest local-engine/tests -q
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+
+      - name: ESLint (frontend)
+        working-directory: apps/web
+        run: npx eslint .
+
+      - name: TypeScript check
+        working-directory: apps/web
+        run: npm run typecheck
+
+      - name: Next.js production build
+        working-directory: apps/web
+        run: npm run build

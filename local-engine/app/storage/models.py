@@ -178,6 +178,7 @@ class Clip(Base):
     duration: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     aspect_ratio: Mapped[str] = mapped_column(String(16), nullable=False, default="9:16")
     crop_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="center")
+    fill_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="crop")
     caption_style: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     crop_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     crop_analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

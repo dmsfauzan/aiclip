@@ -52,6 +52,9 @@ export default function RenderQueuePage() {
   const [loading, setLoading] = useState(false);
   const timerRef = useRef<number | null>(null);
   const aliveRef = useRef(true);
+  const renderTick = useAppStore((s) => s.renderTick);
+  const wsStatus = useAppStore((s) => s.wsStatus);
+  const lastTickRef = useRef(renderTick);
 
   const load = useCallback(async (silent = false) => {
     if (!token) return;
@@ -78,12 +81,20 @@ export default function RenderQueuePage() {
 
   const hasActive = useMemo(() => jobs.some((job) => ACTIVE.has(job.status)), [jobs]);
 
+  // Event WebSocket (job render) → muat ulang segera; polling tetap jadi fallback.
+  useEffect(() => {
+    if (renderTick === lastTickRef.current) return;
+    lastTickRef.current = renderTick;
+    if (token) load(true).catch(() => undefined);
+  }, [renderTick, token, load]);
+
   useEffect(() => {
     if (!token) return;
     if (!hasActive) return;
-    timerRef.current = window.setTimeout(() => { load(true).catch(() => undefined); }, 1200);
+    const delay = wsStatus === "connected" ? 5000 : 1200;
+    timerRef.current = window.setTimeout(() => { load(true).catch(() => undefined); }, delay);
     return () => { if (timerRef.current) window.clearTimeout(timerRef.current); };
-  }, [jobs, hasActive, token, load]);
+  }, [jobs, hasActive, token, load, wsStatus]);
 
   useEffect(() => {
     if (!token) return;

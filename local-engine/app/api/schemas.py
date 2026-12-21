@@ -39,6 +39,7 @@ class VideoUrlImport(BaseModel):
     url: str = Field(min_length=8, max_length=4096)
     filename: str | None = Field(default=None, max_length=255)
     source_type: Literal["direct_url", "platform"] = "direct_url"
+    allow_duplicate: bool = False
 
     @field_validator("url")
     @classmethod

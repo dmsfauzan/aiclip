@@ -12,17 +12,21 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.clips.repo import get_clip_or_404, get_source_video
 from app.core.config import get_settings
+from app.core.disk import ensure_free_space
 from app.core.errors import AppError, ConflictError, ValidationAppError
 from app.core.jobs import JobRegistry
 from app.core.logging import get_logger
 from app.core.paths import sanitize_filename, validate_managed_path
-from app.rendering.presets import PRESETS, resolve_preset
+from app.rendering.presets import resolve_preset
 from app.rendering.queue import RenderQueue
 from app.rendering.repo import (
-    ACTIVE_STATUSES, clip_running_job, get_render_job_or_404, output_to_dict, render_job_to_dict,
+    ACTIVE_STATUSES,
+    clip_running_job,
+    get_render_job_or_404,
+    render_job_to_dict,
 )
 from app.storage.db import session_scope
-from app.storage.models import Clip, Project, RenderJob, RenderOutput, iso_utc
+from app.storage.models import Clip, Project, RenderJob, RenderOutput
 
 logger = get_logger(__name__)
 
@@ -79,6 +83,17 @@ def _prepare_item(session: Session, clip_id: str, preset_key: str | None, filena
     return clip, preset.key, normalize_output_filename(filename, clip, preset.key)
 
 
+def estimate_output_bytes(duration_seconds: float) -> int:
+    """Estimasi konservatif ukuran file output (≈1,5 MB/dtk × 1,2 + 200 MB cadangan)."""
+    return int(max(1.0, float(duration_seconds)) * 1.5 * 1024 * 1024 * 1.2) + 200 * 1024 * 1024
+
+
+def ensure_render_space(durations: list[float]) -> None:
+    settings = get_settings()
+    total = sum(estimate_output_bytes(d) for d in durations)
+    ensure_free_space(total, path=settings.output_path, reserve_mb=settings.disk_reserve_mb)
+
+
 def _insert_job(session: Session, jobs: JobRegistry, queue: RenderQueue | None, clip: Clip, preset_key: str, filename: str, batch_id: str | None) -> str:
     job_id = uuid.uuid4().hex
     jobs.create("render", "Menunggu antrean render", job_id=job_id)
@@ -95,6 +110,7 @@ def _insert_job(session: Session, jobs: JobRegistry, queue: RenderQueue | None, 
 
 def create_render_job(session: Session, jobs: JobRegistry, queue: RenderQueue | None, clip_id: str, preset_key: str | None = None, filename: str | None = None) -> dict:
     clip, resolved_preset, resolved_name = _prepare_item(session, clip_id, preset_key, filename)
+    ensure_render_space([clip.duration])
     job_id = _insert_job(session, jobs, queue, clip, resolved_preset, resolved_name, None)
     return _job_detail(session, queue, job_id)
 
@@ -114,6 +130,7 @@ def create_batch(session: Session, jobs: JobRegistry, queue: RenderQueue | None,
             raise ValidationAppError("DUPLICATE_CLIP_IN_BATCH", f"Clip \"{clip.title}\" muncul lebih dari sekali dalam batch.")
         seen_clips.add(clip.id)
         prepared.append((clip, preset_key, filename))
+    ensure_render_space([clip.duration for clip, _preset, _name in prepared])
 
     batch_id = uuid.uuid4().hex
     job_ids: list[str] = []

@@ -61,7 +61,8 @@ class Settings(BaseSettings):
     allow_http_imports: bool = False
     enable_ytdlp_import: bool = True
     ytdlp_max_height: int = 1080
-    max_concurrent_imports: int = 1
+    max_concurrent_imports: int = 2
+    disk_reserve_mb: int = 500
 
     # ---- Transkripsi (PHASE 3) --------------------------------------------
     whisper_model: str = "small"
@@ -91,6 +92,11 @@ class Settings(BaseSettings):
     render_audio_bitrate: str = "192k"
     render_timeout_seconds: int = 3600
     render_max_batch: int = 20
+
+    # ---- Polish & Reliability (PHASE 7) -------------------------------------
+    face_score_threshold: float = 0.6
+    rotate_token_on_start: bool = False
+    backup_keep: int = 10
 
     @property
     def project_root(self) -> Path:
@@ -136,6 +142,10 @@ class Settings(BaseSettings):
     @property
     def fernet_key_file(self) -> Path:
         return self.data_path / "secrets" / "fernet.key"
+
+    @property
+    def backups_path(self) -> Path:
+        return self.data_path / "backups"
 
     def resolve_ffmpeg(self, which: str = "ffmpeg") -> str | None:
         """Cari binary ffmpeg/ffprobe: config -> .tools -> PATH."""

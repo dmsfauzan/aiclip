@@ -1,0 +1,11 @@
+line-length = 160
+target-version = "py312"
+extend-exclude = [".venv", "alembic/versions"]
+
+[lint]
+select = ["E", "F", "I", "B"]
+ignore = ["E501", "B008", "B904", "B905", "E741"]
+
+[lint.per-file-ignores]
+"tests/*" = ["E402", "F401", "F841", "B011"]
+"alembic/env.py" = ["E402"]

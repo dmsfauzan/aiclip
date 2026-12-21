@@ -11,7 +11,11 @@ from app.ai.manager import AIProviderManager
 from app.api.schemas import DetectClipsRequest
 from app.clip_detection.repo import clear_video_candidates, delete_candidate, list_candidates
 from app.clip_detection.service import (
-    CUSTOM_LIMITS, MAX_CANDIDATES_LIMITS, PRESETS, process_detection, resolve_options,
+    CUSTOM_LIMITS,
+    MAX_CANDIDATES_LIMITS,
+    PRESETS,
+    process_detection,
+    resolve_options,
 )
 from app.core.config import get_settings
 from app.core.errors import AppError, ConflictError, ProviderUnavailableError, ValidationAppError

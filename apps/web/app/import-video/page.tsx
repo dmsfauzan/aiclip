@@ -104,7 +104,7 @@ export default function ImportVideoPage() {
     }
   }
 
-  async function startUpload(file: File) {
+  async function startUpload(file: File, allowDuplicate = false) {
     if (!projectId) { setError("Pilih atau buat project terlebih dahulu."); return; }
     resetProgress();
     const ext = `.${file.name.split(".").pop()?.toLowerCase() ?? ""}`;
@@ -113,13 +113,20 @@ export default function ImportVideoPage() {
     setBusy(true);
     setUploadRatio(0);
     try {
-      const upload = uploadVideoFile(projectId, file, (ratio) => setUploadRatio(ratio));
+      const upload = uploadVideoFile(projectId, file, (ratio) => setUploadRatio(ratio), allowDuplicate);
       uploadRef.current = upload;
       const started = await upload.promise;
       uploadRef.current = null;
       setUploadRatio(1);
       setJob({ id: started.job_id, type: "video_import", status: "pending", progress: 0, message: "Mengunggah selesai, memproses video...", error: null, result: null });
       const finalJob = await followJob(started.job_id);
+      if (finalJob?.status === "failed" && finalJob.error?.code === "DUPLICATE_VIDEO" && !allowDuplicate) {
+        if (window.confirm(`${finalJob.error.message}\n\nTetap impor salinan video ini?`)) {
+          setBusy(false);
+          await startUpload(file, true);
+          return;
+        }
+      }
       await afterJobFinished(finalJob);
     } catch (e) {
       const code = (e as { code?: string }).code;
@@ -135,16 +142,22 @@ export default function ImportVideoPage() {
     if (file && !busy) startUpload(file);
   }
 
-  async function startLinkImport(event: FormEvent) {
-    event.preventDefault();
+  async function startLinkImport(allowDuplicate = false) {
     if (!projectId) { setError("Pilih atau buat project terlebih dahulu."); return; }
     if (!url.trim()) { setError("Masukkan URL video terlebih dahulu."); return; }
     resetProgress();
     setBusy(true);
     try {
       const sourceType = linkType === "platform" ? "platform" : "direct_url";
-      const started = await importVideoFromUrl(projectId, { url: url.trim(), source_type: sourceType, filename: filename.trim() || undefined });
+      const started = await importVideoFromUrl(projectId, { url: url.trim(), source_type: sourceType, filename: filename.trim() || undefined, allow_duplicate: allowDuplicate } as { url: string; source_type: "direct_url" | "platform"; filename?: string });
       const finalJob = await followJob(started.job_id);
+      if (finalJob?.status === "failed" && finalJob.error?.code === "DUPLICATE_VIDEO" && !allowDuplicate) {
+        if (window.confirm(`${finalJob.error.message}\n\nTetap impor salinan video ini?`)) {
+          setBusy(false);
+          await startLinkImport(true);
+          return;
+        }
+      }
       await afterJobFinished(finalJob);
       if (finalJob?.status === "completed") { setUrl(""); setFilename(""); }
     } catch (e) {
@@ -217,7 +230,7 @@ export default function ImportVideoPage() {
               <input ref={fileInputRef} type="file" accept={ACCEPTED} className="hidden" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) startUpload(file); }} />
             </div>
           ) : (
-            <form onSubmit={startLinkImport}>
+            <form onSubmit={(event) => startLinkImport(false)}>
               <h2 className="font-semibold">Import dari link video</h2>
               <p className="mt-1 text-sm text-muted-foreground">Tempel URL video langsung (HTTPS) atau URL video platform publik.</p>
               <div className="mt-4 space-y-4">

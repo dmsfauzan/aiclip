@@ -1,18 +1,23 @@
-"""Koneksi SQLite + session factory + inisialisasi schema."""
+"""Koneksi SQLite + session factory + migrasi Alembic."""
 from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from alembic import command
+from alembic.config import Config
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.storage.models import Base
 
 logger = get_logger(__name__)
+
+ENGINE_DIR = Path(__file__).resolve().parents[2]
+BASELINE_REVISION = "0001_baseline"
 
 _engine: Engine | None = None
 _SessionLocal: sessionmaker[Session] | None = None
@@ -34,45 +39,32 @@ def create_db_engine(url: str) -> Engine:
     return engine
 
 
-# Kolom yang ditambahkan setelah PHASE 1 — untuk database yang sudah ada.
-_LIGHTWEIGHT_MIGRATIONS: dict[str, dict[str, str]] = {
-    "source_videos": {
-        "source_type": "VARCHAR(16) NOT NULL DEFAULT 'upload'",
-        "source_url": "TEXT",
-        "checksum_sha256": "VARCHAR(64)",
-        "mime_type": "VARCHAR(128)",
-        "status": "VARCHAR(16) NOT NULL DEFAULT 'ready'",
-        "error_message": "TEXT",
-        "audio_status": "VARCHAR(16) NOT NULL DEFAULT 'pending'",
-    },
-    "clips": {
-        "crop_data": "JSON",
-        "crop_analyzed_at": "DATETIME",
-    },
-    "render_jobs": {
-        "batch_id": "VARCHAR(32)",
-        "error_code": "VARCHAR(64)",
-        "message": "VARCHAR(255)",
-    },
-}
+def _alembic_config(url: str) -> Config:
+    config = Config(str(ENGINE_DIR / "alembic.ini"))
+    config.set_main_option("script_location", str(ENGINE_DIR / "alembic"))
+    config.set_main_option("sqlalchemy.url", url)
+    return config
 
 
-def _apply_lightweight_migrations(engine: Engine) -> None:
-    inspector = inspect(engine)
-    existing_tables = set(inspector.get_table_names())
-    with engine.begin() as connection:
-        for table, columns in _LIGHTWEIGHT_MIGRATIONS.items():
-            if table not in existing_tables:
-                continue
-            present = {c["name"] for c in inspector.get_columns(table)}
-            for name, ddl in columns.items():
-                if name not in present:
-                    logger.info("Migrasi ringan: menambah kolom %s.%s", table, name)
-                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+def run_migrations(url: str, engine: Engine | None = None) -> None:
+    """Jalankan Alembic upgrade head; database lama (pra-Alembic) di-stamp baseline dulu."""
+    config = _alembic_config(url)
+    probe_engine = engine or create_db_engine(url)
+    try:
+        inspector = inspect(probe_engine)
+        tables = set(inspector.get_table_names())
+    finally:
+        if engine is None:
+            probe_engine.dispose()
+    if "alembic_version" not in tables and "projects" in tables:
+        # Database dari PHASE 1-6 (sebelum Alembic): skemanya identik dengan baseline.
+        logger.info("Database lama terdeteksi tanpa alembic_version → stamp %s", BASELINE_REVISION)
+        command.stamp(config, BASELINE_REVISION)
+    command.upgrade(config, "head")
 
 
 def init_db(engine: Engine | None = None) -> Engine:
-    """Buat engine global (sekali) dan pastikan semua tabel tersedia."""
+    """Buat engine global (sekali) dan pastikan skema termigrasi ke versi terbaru."""
     global _engine, _SessionLocal
     if engine is None:
         if _engine is not None:
@@ -81,10 +73,11 @@ def init_db(engine: Engine | None = None) -> Engine:
         settings.data_path.mkdir(parents=True, exist_ok=True)
         db_url = f"sqlite:///{settings.db_path.as_posix()}"
         engine = create_db_engine(db_url)
+        run_migrations(db_url, engine)
         _engine = engine
         _SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
-    Base.metadata.create_all(engine)
-    _apply_lightweight_migrations(engine)
+    else:
+        run_migrations(str(engine.url), engine)
     _recover_stale_state(engine)
     return engine
 

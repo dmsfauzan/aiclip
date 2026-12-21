@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/app-store";
 import {
   analyzeClipCrop, ClipCandidate, createClipFromCandidate, deleteClip as apiDeleteClip, getClip, getClipCandidates, getClips,
-  getRenderPresets, getVideos, putClipCaptions, renderBatch, renderClip, RenderPreset, resyncClipCaptions, SourceVideo, updateClip, videoAssetUrl,
+  getRenderPresets, getVideos, putClipCaptions, renderBatch, renderClip, RenderPreset, resyncClipCaptions, savePreference, SourceVideo, updateClip, videoAssetUrl,
 } from "@/lib/engine";
 import { cropAt, formatTimecode, targetDimensions, type CropPlan, type CropRect } from "@/lib/crop";
 
@@ -81,6 +81,10 @@ export default function ClipEditorPage() {
   const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
   const [rendering, setRendering] = useState(false);
   const [batchRendering, setBatchRendering] = useState(false);
+  const prefs = useAppStore((s) => s.prefs);
+  const setPrefs = useAppStore((s) => s.setPrefs);
+  const [showSafeArea, setShowSafeArea] = useState(false);
+  const blurredBackdropRef = useRef<HTMLVideoElement>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -220,6 +224,24 @@ export default function ClipEditorPage() {
     if (!token) return;
     getRenderPresets().then((data) => setRenderPresets(data.presets)).catch(() => undefined);
   }, [token]);
+
+  useEffect(() => { if (typeof prefs.show_safe_area === "boolean") setShowSafeArea(prefs.show_safe_area); }, [prefs.show_safe_area]);
+
+  async function toggleSafeArea() {
+    const next = !showSafeArea;
+    setShowSafeArea(next);
+    setPrefs({ ...prefs, show_safe_area: next });
+    try { await savePreference("show_safe_area", next); } catch { /* preferensi lokal saja */ }
+  }
+
+  async function changeFillMode(mode: "crop" | "blur") {
+    if (!clip || (clip.fill_mode ?? "crop") === mode) return;
+    const result = await run("fill", () => updateClip(clip.id, { fill_mode: mode }), "Gagal mengubah mode tampilan.");
+    if (result) {
+      applyClip(result);
+      setNotice(mode === "blur" ? "Mode Blur Background aktif: video utuh di tengah dengan latar blur (smart crop tidak dipakai)." : "Mode Crop aktif: smart crop / center crop memenuhi kanvas.");
+    }
+  }
 
   function resetMessages() { setError(""); setNotice(""); setNoticeLink(null); }
 
@@ -464,14 +486,34 @@ export default function ClipEditorPage() {
           <Card className="p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-sm font-semibold"><Film size={15} className="text-primary" /> Preview</h2>
-              <button type="button" onClick={() => setLoop((v) => !v)} className={cn("flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition", loop ? "border-primary/50 bg-primary/10 text-primary" : "border-border text-muted-foreground")}><Repeat size={12} /> Loop klip</button>
+              <div className="flex items-center gap-1.5">
+                <button type="button" onClick={toggleSafeArea} className={cn("rounded-md border px-2 py-1 text-[11px] transition", showSafeArea ? "border-primary/50 bg-primary/10 text-primary" : "border-border text-muted-foreground")}>Safe area</button>
+                <button type="button" onClick={() => setLoop((v) => !v)} className={cn("flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition", loop ? "border-primary/50 bg-primary/10 text-primary" : "border-border text-muted-foreground")}><Repeat size={12} /> Loop klip</button>
+              </div>
             </div>
             {clip ? (
               <>
                 <div ref={canvasRef} className="relative mx-auto overflow-hidden rounded-xl border border-border bg-black" style={{ aspectRatio: `${dims[0]} / ${dims[1]}`, width: aspect === "9:16" ? "min(100%, 320px)" : aspect === "1:1" ? "min(100%, 420px)" : "100%" }}>
-                  {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-                  <video key={clip.source_video_id} ref={videoRef} src={videoAssetUrl(clip.source_video_id, "file")} poster={videoAssetUrl(clip.source_video_id, "thumbnail")} onLoadedMetadata={onLoadedMetadata} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} playsInline className="absolute max-w-none" style={rect ? { width: rect.srcW * (canvasW / rect.cropW), height: rect.srcH * (canvasW / rect.cropW), left: -rect.x * (canvasW / rect.cropW), top: -rect.y * (canvasW / rect.cropW) } : { inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />
+                  {clip.fill_mode === "blur" ? (
+                    <>
+                      {/* Latar blur: video yang sama diperbesar + diblur; waktu disinkronkan dari video utama */}
+                      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+                      <video ref={blurredBackdropRef} src={videoAssetUrl(clip.source_video_id, "file")} muted aria-hidden tabIndex={-1} playsInline className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover" style={{ filter: "blur(18px) brightness(0.72)" }} />
+                      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+                      <video key={clip.source_video_id} ref={videoRef} src={videoAssetUrl(clip.source_video_id, "file")} poster={videoAssetUrl(clip.source_video_id, "thumbnail")} onLoadedMetadata={onLoadedMetadata} onTimeUpdate={(e) => { const bg = blurredBackdropRef.current; if (bg) bg.currentTime = (e.target as HTMLVideoElement).currentTime; }} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} playsInline className="absolute inset-0 h-full w-full object-contain" />
+                    </>
+                  ) : (
+                    // eslint-disable-next-line jsx-a11y/media-has-caption
+                    <video key={clip.source_video_id} ref={videoRef} src={videoAssetUrl(clip.source_video_id, "file")} poster={videoAssetUrl(clip.source_video_id, "thumbnail")} onLoadedMetadata={onLoadedMetadata} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} playsInline className="absolute max-w-none" style={rect ? { width: rect.srcW * (canvasW / rect.cropW), height: rect.srcH * (canvasW / rect.cropW), left: -rect.x * (canvasW / rect.cropW), top: -rect.y * (canvasW / rect.cropW) } : { inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />
+                  )}
                   {activeCaption && <SubtitleOverlay caption={activeCaption.text} style={style} aspect={aspect} canvasW={canvasW} />}
+                  {showSafeArea && aspect === "9:16" && (
+                    <div className="pointer-events-none absolute inset-0 z-20" aria-hidden>
+                      <div className="absolute inset-x-0 top-0 border-b border-dashed border-white/50 bg-black/25" style={{ height: "10%" }} />
+                      <div className="absolute inset-x-0 bottom-0 border-t border-dashed border-white/50 bg-black/25" style={{ height: "20%" }} />
+                      <div className="absolute bottom-0 right-0 top-0 border-l border-dashed border-white/50 bg-black/20" style={{ width: "14%" }} />
+                    </div>
+                  )}
                 </div>
                 <div className="mt-3 flex items-center gap-2">
                   <Button type="button" onClick={togglePlay} disabled={loading} className="shrink-0 px-3">{playing ? <Pause size={15} /> : <Play size={15} />}<span className="ml-2">{playing ? "Pause" : "Putar"}</span></Button>
@@ -541,6 +583,20 @@ export default function ClipEditorPage() {
                       ))}
                     </div>
                     <p className="mt-3 text-xs text-muted-foreground">Mengganti rasio mengosongkan rencana Smart Crop lama (mode kembali ke Center) — analisis ulang di tab Smart Crop.</p>
+                    <div className="mt-5 border-t border-border pt-5">
+                      <p className="mb-3 text-sm font-medium">Tampilan frame</p>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <button type="button" disabled={busy === "fill"} onClick={() => changeFillMode("crop")} className={cn("rounded-xl border p-4 text-left transition", (clip.fill_mode ?? "crop") === "crop" ? "border-primary bg-primary/10" : "border-border hover:bg-muted")}>
+                          <span className="block font-medium">Crop Penuh</span>
+                          <span className="mt-1 block text-xs text-muted-foreground">Video memenuhi kanvas memakai Smart Crop atau center crop.</span>
+                        </button>
+                        <button type="button" disabled={busy === "fill"} onClick={() => changeFillMode("blur")} className={cn("rounded-xl border p-4 text-left transition", clip.fill_mode === "blur" ? "border-primary bg-primary/10" : "border-border hover:bg-muted")}>
+                          <span className="block font-medium">Blur Background</span>
+                          <span className="mt-1 block text-xs text-muted-foreground">Seluruh video ditampilkan utuh di tengah dengan latar versi blur. Smart crop tidak dipakai.</span>
+                        </button>
+                      </div>
+                      {clip.fill_mode === "blur" && <p className="mt-2 text-xs text-amber-300">Mode Blur aktif: rencana Smart Crop disimpan tetapi diabaikan saat render.</p>}
+                    </div>
                   </div>
                 </div>
               )}

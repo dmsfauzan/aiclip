@@ -17,7 +17,8 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from app.api import clips, clip_detection, health, jobs, projects, rendering, settings as settings_api, transcription, videos
+from app.api import clip_detection, clips, health, jobs, projects, reliability, rendering, transcription, videos
+from app.api import settings as settings_api
 from app.core.config import APP_VERSION, Settings, get_settings
 from app.core.errors import AppError
 from app.core.jobs import EventBus, JobRegistry
@@ -66,7 +67,7 @@ def create_app(settings: Settings | None = None, *, init_database: bool = True) 
         ):
             directory.mkdir(parents=True, exist_ok=True)
 
-        app.state.engine_token = load_or_create_token(s)
+        app.state.engine_token = load_or_create_token(s, rotate=s.rotate_token_on_start)
         if init_database:
             init_db()
             recover_stale_render_jobs()
@@ -154,6 +155,7 @@ def create_app(settings: Settings | None = None, *, init_database: bool = True) 
     app.include_router(clip_detection.router, prefix="/api")
     app.include_router(clips.router, prefix="/api")
     app.include_router(rendering.router, prefix="/api")
+    app.include_router(reliability.router, prefix="/api")
     return app
 
 
