@@ -1,6 +1,6 @@
 # Architecture — AI Video Clipper (Local-First)
 
-Status: **PHASE 1–8 selesai** — Foundation, Video Processing, Transcription, AI Clip Detection, Clip Editor + Subtitle + Smart Crop, Rendering FFmpeg, Polish & Reliability, serta Pro Editor & Smart Captions. Dokumen ini menjelaskan arsitektur yang sudah dibangun dan arah pengembangan berikutnya.
+Status: **PHASE 1-9 selesai** — Foundation, Video Processing, Transcription, AI Clip Detection, Clip Editor + Subtitle + Smart Crop, Rendering FFmpeg, Polish & Reliability, serta Pro Editor & Smart Captions, serta Creator Polish. Dokumen ini menjelaskan arsitektur yang sudah dibangun dan arah pengembangan berikutnya.
 
 ## 1. Prinsip
 
@@ -126,6 +126,10 @@ Semua endpoint di bawah `/api`. Selain `/api/health`, wajib header `X-Engine-Tok
 | POST | `/api/clips/{id}/captions/import?mode=replace\|append&apply=false\|true` | Preview / import SRT/VTT |
 | GET | `/api/videos/{id}/waveform` · `/api/videos/{id}/timeline-frames` | Data timeline (waveform & filmstrip) |
 | POST | `/api/clips/{id}/preview-render` · GET/DELETE `/api/render/previews/{job_id}` | Draft preview 480p (TTL) |
+| GET/POST | `/api/music` · DELETE `/api/music/{id}` · GET `/api/music/{id}/file` | Library musik lokal (upload pengguna) |
+| GET/POST | `/api/assets` · DELETE `/api/assets/{id}` · GET `/api/assets/{id}/file` | Aset logo/watermark |
+| POST | `/api/clips/{id}/ai-copy` | AI Copy (judul/hook/deskripsi/hashtag/CTA) |
+| GET | `/api/render/outputs/{id}/cover` | Cover JPG hasil render |
 | GET | `/api/ai/providers` · `/api/ai/providers/{provider}/models` | Daftar provider & model dinamis |
 | POST | `/api/videos/{id}/auto-clip-pipeline` · GET `/api/auto-pipeline/jobs/{id}` · POST `.../cancel` | Auto pipeline transkripsi → deteksi → clip |
 
@@ -290,6 +294,16 @@ worker (thread via asyncio.to_thread):
 - **Estimasi render**: `estimated_seconds` dari rata-rata `render_speed` (durasi output / waktu proses) job selesai non-preview dengan preset sama (default 0,6× realtime), `estimated_output_bytes`; `render_speed` aktual disimpan setelah selesai.
 - **AI+**: `api/ai.py` mengambil daftar model dari Ollama `/api/tags` atau 9Router `/models` (API key opsional dari query atau tersimpan). Fallback provider di `clip_detection/service.py` hanya dicek sebelum job deteksi dimulai (`AI_FALLBACK_ENABLED`, `AI_FALLBACK_PROVIDER`), konfigurasi fallback dibangun dari env/default. Auto pipeline (`clip_detection/pipeline.py`): sub-job transkripsi bila belum ada transkrip → sub-job deteksi → `create_from_candidate` untuk `create_top_clips` kandidat; error tiap tahap dibungkus `PIPELINE_*`; status sub-job dapat dipantau di `/api/jobs/{id}`.
 - **Migrasi**: `0003_phase8_pro_editor` (tabel `transcript_words`, `clip_caption_words`, `caption_templates`, kolom clip & render_jobs, seed template).
+
+## 4h. Creator Polish (PHASE 9)
+
+- **Audio** (`rendering/builder.py`): `RenderSpec` menerima `music_path`, `music_volume_db`, `music_ducking`, `music_loop`, `normalize_loudness`, `target_lufs`, `fade_in`, `fade_out`. Chain suara: `aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo` → opsional `loudnorm=I=..:TP=-1.5:LRA=11` → `afade` in/out. Musik: input `-stream_loop -1 -i` (kecuali loop off), `atrim=0:dur,asetpts=N/SR/TB`, volume dB; ducking `asplit` → `sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400` → `amix=inputs=2:duration=first:normalize=0`. Video tanpa audio + musik memakai musik sebagai satu-satunya track (`anull`).
+- **Overlay**: `rendering/ass.py` menambah Style `Headline` + Dialogue `0 → durasi`. Watermark: input gambar → `format=rgba,colorchannelmixer=aa=opacity,scale=lebar:-2` → `overlay` posisi 4 sudut (margin % lebar efektif). Progress bar: input `lavfi color` setinggi bar, overlay `x='-W+W*t/dur'` (klip di tepi frame) karena `drawbox w=` tidak menerima variabel waktu di build FFmpeg ini. Subtitle ASS tetap paling atas.
+- **Multi-variant/quality/naming** (`rendering/service.py`): `_prepare_targets` menghasilkan satu target per varian preset; `_insert_job` menyimpan `quality`; `estimate_render_seconds` tetap per preset. `runner._snapshot` memakai `quality=720p` → preset efektif 720×1280/720×720/1280×720, menskalakan `font_size`/`outline_width` subtitle & headline dengan rasio lebar; crop_data hanya dipakai bila rasionya cocok. Pola nama dari preferensi `render_naming_pattern` via `default_output_filename`.
+- **Cover**: `runner` setelah render final menjalankan FFmpeg `-ss min(1, 0.2*dur) -frames:v 1 -q:v 2` ke `output/{nama}-cover.jpg`, disimpan di `render_outputs.cover_path`; `delete_render_output` ikut menghapus file cover; `GET /api/render/outputs/{id}/cover`.
+- **Media library** (`api/media_library.py`): `music_tracks` (upload audio tervalidasi FFprobe, maks 50 MB) dan `brand_assets` (upload gambar tervalidasi OpenCV, maks 5 MB); file di `data/music/{id}` & `data/assets/{id}`; route GET `/file` diizinkan lewat query token media.
+- **AI Copy** (`ai/copywriting.py`): memakai `AIProviderManager` + `resolve_ai_config`, fallback provider sama seperti clip detection, `json_mode=True`, repair 1× jika JSON invalid; hasil disimpan di `clips.ai_copy`.
+- **Migrasi**: `0004_phase9_creator_polish`.
 
 ## 5. Database
 

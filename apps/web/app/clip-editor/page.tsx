@@ -7,8 +7,10 @@ import { Badge, Button, Card, Input, SectionTitle } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/app-store";
 import {
-  analyzeClipCrop, ClipCandidate, createClipFromCandidate, deleteClip as apiDeleteClip, downloadCaptionFile, getCaptionTemplates, getClip, getClipCandidates, getClips,
-  getRenderPresets, getTimelineFrames, getTranscriptWords, getVideos, getWaveform, importCaptions, mergeCaptions, previewRenderClip, putClipCaptions, renderBatch, renderClip, RenderPreset, resyncClipCaptions, savePreference, SourceVideo, splitCaption, updateClip, videoAssetUrl,
+  analyzeClipCrop, AICopy, BrandAsset, ClipCandidate, createCaptionTemplate, createClipFromCandidate, deleteAsset, deleteCaptionTemplate, deleteClip as apiDeleteClip,
+  deleteMusic, downloadCaptionFile, generateAICopy, getAssets, getCaptionTemplates, getClip, getClipCandidates, getClips, getMusic, getRenderPresets, getTimelineFrames,
+  getTranscriptWords, getVideos, getWaveform, getEngineUrl, getEngineToken, importCaptions, mergeCaptions, MusicTrack, previewRenderClip, putClipCaptions, renderBatch, renderClip, RenderPreset,
+  resyncClipCaptions, savePreference, SourceVideo, splitCaption, updateClip, uploadAsset, uploadMusic, videoAssetUrl,
 } from "@/lib/engine";
 import { cropAt, formatTimecode, targetDimensions, type CropPlan, type CropRect } from "@/lib/crop";
 
@@ -20,7 +22,15 @@ type ClipStyle = {
 };
 type ClipTemplate = { id: string; name: string; mode: string; style: Record<string, any>; is_builtin: boolean };
 type EditorSnapshot = { title: string; startInput: string; endInput: string; style: ClipStyle; captions: Caption[]; captionMode: string; captionTemplateId: string };
-type Tab = "trim" | "captions" | "style" | "crop";
+type Tab = "trim" | "captions" | "style" | "crop" | "audio" | "overlay" | "copy";
+type AudioProfile = { normalize: boolean; target_lufs: number; fade_in: number; fade_out: number; music_id: string | null; music_volume_db: number; music_ducking: boolean; music_loop: boolean };
+type HeadlineProfile = { enabled: boolean; text: string; font_family: string; font_size: number; bold: boolean; uppercase: boolean; text_color: string; outline_color: string; outline_width: number; background_color: string; background_opacity: number; position: "top" | "middle" | "bottom"; margin_v: number };
+type WatermarkProfile = { enabled: boolean; asset_id: string | null; position: "top-left" | "top-right" | "bottom-left" | "bottom-right"; opacity: number; width_percent: number; margin_percent: number };
+type ProgressProfile = { enabled: boolean; color: string; height: number; position: "top" | "bottom" };
+const DEFAULT_AUDIO: AudioProfile = { normalize: false, target_lufs: -14, fade_in: 0, fade_out: 0, music_id: null, music_volume_db: -18, music_ducking: true, music_loop: true };
+const DEFAULT_HEADLINE: HeadlineProfile = { enabled: false, text: "", font_family: "Arial", font_size: 64, bold: true, uppercase: false, text_color: "#FFFFFF", outline_color: "#000000", outline_width: 4, background_color: "#000000", background_opacity: 0, position: "top", margin_v: 8 };
+const DEFAULT_WATERMARK: WatermarkProfile = { enabled: false, asset_id: null, position: "bottom-right", opacity: 0.85, width_percent: 16, margin_percent: 4 };
+const DEFAULT_PROGRESS: ProgressProfile = { enabled: false, color: "#FFE600", height: 10, position: "bottom" };
 const CAPTION_MODE_LABELS: Record<string, string> = { normal: "Normal", word_highlight: "Word Highlight", karaoke: "Karaoke", sentence: "Sentence", speaker: "Speaker (dasar)" };
 
 const FONTS = ["Arial", "Impact", "Segoe UI", "Verdana", "Tahoma", "Georgia", "Trebuchet MS"];
@@ -47,6 +57,7 @@ function slugify(text: string, fallback = "clip") {
   return value || fallback;
 }
 const PRESET_FOR_ASPECT: Record<string, string> = { "9:16": "tiktok", "1:1": "square", "16:9": "landscape" };
+function mediaUrl(path: string) { return `${getEngineUrl()}${path}?token=${encodeURIComponent(getEngineToken())}`; }
 
 export default function ClipEditorPage() {
   const token = useAppStore((s) => s.engineToken);
@@ -81,7 +92,21 @@ export default function ClipEditorPage() {
   const [notice, setNotice] = useState("");
   const [noticeLink, setNoticeLink] = useState<string | null>(null);
   const [renderPresets, setRenderPresets] = useState<RenderPreset[]>([]);
-  const [renderModal, setRenderModal] = useState<{ clipId: string; title: string; preset: string; filename: string } | null>(null);
+  const [renderModal, setRenderModal] = useState<{ clipId: string; title: string; preset: string; filename: string; quality: "full" | "720p"; variants: string[] } | null>(null);
+  const [music, setMusic] = useState<MusicTrack[]>([]);
+  const [assets, setAssets] = useState<BrandAsset[]>([]);
+  const [audioProfile, setAudioProfile] = useState<AudioProfile>(DEFAULT_AUDIO);
+  const [headline, setHeadline] = useState<HeadlineProfile>(DEFAULT_HEADLINE);
+  const [watermark, setWatermark] = useState<WatermarkProfile>(DEFAULT_WATERMARK);
+  const [progressBar, setProgressBar] = useState<ProgressProfile>(DEFAULT_PROGRESS);
+  const [aiCopy, setAiCopy] = useState<AICopy | null>(null);
+  const [copyPlatform, setCopyPlatform] = useState("general");
+  const [copyLanguage, setCopyLanguage] = useState("auto");
+  const [timelineZoom, setTimelineZoom] = useState(1);
+  const [dirtyExtras, setDirtyExtras] = useState(false);
+  const [draftInfo, setDraftInfo] = useState<{ savedAt: string; data: any } | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement>(null);
+  const captionDragRef = useRef<{ index: number; mode: "move" | "left" | "right"; x: number; baseStart: number; baseEnd: number; pxPerSec: number } | null>(null);
   const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
   const [rendering, setRendering] = useState(false);
   const [batchRendering, setBatchRendering] = useState(false);
@@ -124,7 +149,7 @@ export default function ClipEditorPage() {
     return () => observer.disconnect();
   }, [clip?.id]);
 
-  const applyClip = useCallback((data: any) => {
+  const applyClip = useCallback((data: any, clearDraft = true) => {
     setClip(data);
     setTitle(data.title);
     setStartInput(String(data.start_time));
@@ -133,12 +158,20 @@ export default function ClipEditorPage() {
     setCaptions((data.captions || []).map((c: any) => ({ id: c.id, start_time: c.start_time, end_time: c.end_time, text: c.text, edited: c.edited, words: c.words || [] })));
     setCaptionMode(data.caption_mode || "normal");
     setTemplateId(data.caption_template_id || "");
+    setAudioProfile({ ...DEFAULT_AUDIO, ...(data.audio_profile || {}) });
+    setHeadline({ ...DEFAULT_HEADLINE, ...(data.headline || {}) });
+    setWatermark({ ...DEFAULT_WATERMARK, ...(data.watermark || {}) });
+    setProgressBar({ ...DEFAULT_PROGRESS, ...(data.progress_bar || {}) });
+    setAiCopy(data.ai_copy || null);
     setCropPlan(data.crop_data || null);
     setDirtyStyle(false);
     setDirtyCaptions(false);
+    setDirtyExtras(false);
     setPreviewTime(0);
     setPlaying(false);
     setHistory({ past: [], future: [] });
+    setDraftInfo(null);
+    if (clearDraft) { try { window.localStorage.removeItem(`clipforge:draft:${data.id}`); } catch { /* ignore */ } }
     const video = videoRef.current;
     if (video) {
       try { video.pause(); video.currentTime = data.start_time; } catch { /* metadata belum siap */ }
@@ -148,7 +181,25 @@ export default function ClipEditorPage() {
   const loadClip = useCallback(async (id: string) => {
     if (!id) { setClip(null); return; }
     setLoading(true);
-    try { const data = await getClip(id); applyClip(data); setClipId(data.id); }
+    try {
+      const data = await getClip(id);
+      applyClip(data, false);
+      setClipId(data.id);
+      try {
+        const raw = window.localStorage.getItem(`clipforge:draft:${data.id}`);
+        if (raw) {
+          const draft = JSON.parse(raw);
+          const payload = draft?.payload || {};
+          const differs = payload.title !== data.title || payload.startInput !== String(data.start_time) || payload.endInput !== String(data.end_time)
+            || JSON.stringify(payload.style) !== JSON.stringify({ ...DEFAULT_STYLE, ...(data.caption_style || {}) })
+            || JSON.stringify(payload.captions) !== JSON.stringify((data.captions || []).map((c: any) => ({ id: c.id, start_time: c.start_time, end_time: c.end_time, text: c.text, edited: c.edited, words: c.words || [] })))
+            || JSON.stringify(payload.audioProfile) !== JSON.stringify({ ...DEFAULT_AUDIO, ...(data.audio_profile || {}) })
+            || JSON.stringify(payload.headline) !== JSON.stringify({ ...DEFAULT_HEADLINE, ...(data.headline || {}) });
+          if (differs) setDraftInfo({ savedAt: draft.savedAt || "", data: payload });
+          else window.localStorage.removeItem(`clipforge:draft:${data.id}`);
+        }
+      } catch { /* draft rusak diabaikan */ }
+    }
     catch (e) { setError(msg(e, "Gagal memuat clip.")); }
     finally { setLoading(false); }
   }, [applyClip]);
@@ -269,7 +320,41 @@ export default function ClipEditorPage() {
   useEffect(() => {
     if (!token) return;
     getCaptionTemplates().then(({ items }) => setTemplates(items)).catch(() => undefined);
+    getMusic().then(({ items }) => setMusic(items)).catch(() => undefined);
+    getAssets().then(({ items }) => setAssets(items)).catch(() => undefined);
   }, [token]);
+
+  // Autosave draft lokal (debounce 800 ms) — dipulihkan saat clip dibuka kembali
+  useEffect(() => {
+    if (!clip) return;
+    const dirty = title !== clip.title || Number(startInput) !== clip.start_time || Number(endInput) !== clip.end_time || dirtyStyle || dirtyCaptions || dirtyExtras;
+    const key = `clipforge:draft:${clip.id}`;
+    if (!dirty) { try { window.localStorage.removeItem(key); } catch { /* ignore */ } return; }
+    const timer = window.setTimeout(() => {
+      try {
+        window.localStorage.setItem(key, JSON.stringify({
+          savedAt: new Date().toISOString(),
+          payload: { title, startInput, endInput, style, captions, captionMode, captionTemplateId: templateId, audioProfile, headline, watermark, progressBar },
+        }));
+      } catch { /* storage penuh */ }
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [clip, title, startInput, endInput, style, captions, captionMode, templateId, audioProfile, headline, watermark, progressBar, dirtyStyle, dirtyCaptions, dirtyExtras]);
+
+  // Preview musik tersinkron dengan video (ducking hanya saat render)
+  useEffect(() => {
+    const audio = previewAudioRef.current;
+    const video = videoRef.current;
+    if (!audio || !video || !clip) return;
+    const track = audioProfile.music_id;
+    if (!track) { audio.pause(); return; }
+    const target = Math.max(0, video.currentTime - clip.start_time);
+    if (Number.isFinite(target) && Math.abs(audio.currentTime - target) > 0.35) { try { audio.currentTime = target; } catch { /* ignore */ } }
+    const volume = Math.pow(10, audioProfile.music_volume_db / 20);
+    audio.volume = Math.max(0, Math.min(1, volume));
+    audio.loop = audioProfile.music_loop;
+    if (playing) audio.play().catch(() => undefined); else audio.pause();
+  }, [playing, audioProfile.music_id, audioProfile.music_loop, audioProfile.music_volume_db, clip]);
 
   // Snapshot untuk undo/redo selalu mengikuti state terbaru
   useEffect(() => {
@@ -369,15 +454,16 @@ export default function ClipEditorPage() {
 
   function openRenderModal(target: any) {
     const preset = PRESET_FOR_ASPECT[target.aspect_ratio] ?? "tiktok";
-    setRenderModal({ clipId: target.id, title: target.title, preset, filename: `${slugify(target.title)}-${preset}.mp4` });
+    setRenderModal({ clipId: target.id, title: target.title, preset, filename: `${slugify(target.title)}-${preset}.mp4`, quality: "full", variants: [] });
   }
 
   async function submitRender() {
     if (!renderModal) return;
     setRendering(true); resetMessages();
     try {
-      const job = await renderClip(renderModal.clipId, { preset: renderModal.preset, filename: renderModal.filename.trim() || undefined });
-      setNotice(`Render diantrekan: ${job.output_filename} (${job.preset}). Pantau progress di Render Queue.`);
+      const job = await renderClip(renderModal.clipId, { preset: renderModal.preset, filename: renderModal.filename.trim() || undefined, quality: renderModal.quality, variants: renderModal.variants.length ? [renderModal.preset, ...renderModal.variants] : undefined });
+      const count = job.jobs?.length || 1;
+      setNotice(`${count} render diantrekan (${renderModal.quality}). Pantau progress di Render Queue.`);
       setNoticeLink("/render-queue");
       setRenderModal(null);
       setTab("trim");
@@ -442,6 +528,80 @@ export default function ClipEditorPage() {
       setDirtyStyle(true);
       setNotice(`Template "${template.name}" diterapkan ke form — klik Simpan Style untuk menyimpan.`);
     }
+  }
+
+  async function saveCurrentAsTemplate() {
+    const name = window.prompt("Nama template baru:", `Template ${new Date().toLocaleDateString("id-ID")}`);
+    if (!name || !name.trim()) return;
+    const result = await run("template", () => createCaptionTemplate({ name: name.trim(), mode: captionMode, style: style as unknown as Record<string, any> }), "Gagal menyimpan template.");
+    if (result) {
+      setTemplates((list) => [...list, result]);
+      setTemplateId(result.id); setDirtyStyle(true);
+      setNotice(`Template "${result.name}" disimpan di library lokal — klik Simpan Style untuk memakai di clip ini.`);
+    }
+  }
+
+  async function removeCustomTemplate(id: string, name: string) {
+    if (!window.confirm(`Hapus template "${name}"?`)) return;
+    await run("template", async () => { await deleteCaptionTemplate(id); setTemplates((list) => list.filter((t) => t.id !== id)); if (templateId === id) setTemplateId(""); }, "Gagal menghapus template.");
+  }
+
+  async function uploadMusicFile(file: File) {
+    const result = await run("music", () => uploadMusic(file), "Gagal mengunggah musik.");
+    if (result) { setMusic((list) => [result, ...list]); setAudioProfile((p) => ({ ...p, music_id: result.id })); setDirtyExtras(true); setNotice(`Musik "${result.title}" diunggah.`); }
+  }
+
+  async function removeMusicTrack(id: string, name: string) {
+    if (!window.confirm(`Hapus musik "${name}" dari library?`)) return;
+    await run("music", async () => { await deleteMusic(id); setMusic((list) => list.filter((m) => m.id !== id)); if (audioProfile.music_id === id) { setAudioProfile((p) => ({ ...p, music_id: null })); setDirtyExtras(true); } }, "Gagal menghapus musik.");
+  }
+
+  async function uploadLogoFile(file: File) {
+    const result = await run("asset", () => uploadAsset(file), "Gagal mengunggah logo.");
+    if (result) { setAssets((list) => [result, ...list]); setWatermark((p) => ({ ...p, enabled: true, asset_id: result.id })); setDirtyExtras(true); setNotice(`Logo "${result.name}" diunggah.`); }
+  }
+
+  async function removeLogoAsset(id: string, name: string) {
+    if (!window.confirm(`Hapus aset "${name}"?`)) return;
+    await run("asset", async () => { await deleteAsset(id); setAssets((list) => list.filter((a) => a.id !== id)); if (watermark.asset_id === id) { setWatermark((p) => ({ ...p, enabled: false, asset_id: null })); setDirtyExtras(true); } }, "Gagal menghapus aset.");
+  }
+
+  function startCaptionDrag(index: number, mode: "move" | "left" | "right", event: React.PointerEvent) {
+    event.preventDefault(); event.stopPropagation();
+    if (!clip || !trackRef.current) return;
+    const rect = trackRef.current.getBoundingClientRect();
+    const cap = captions[index];
+    if (!cap) return;
+    pushHistory();
+    const base = { index, mode, x: event.clientX, baseStart: cap.start_time, baseEnd: cap.end_time, pxPerSec: Math.max(1, rect.width / Math.max(0.01, clip.duration)) };
+    captionDragRef.current = base;
+    const onMove = (moveEvent: PointerEvent) => {
+      const drag = captionDragRef.current;
+      if (!drag) return;
+      const delta = (moveEvent.clientX - drag.x) / drag.pxPerSec;
+      const prev = captions[drag.index - 1], next = captions[drag.index + 1];
+      const low = prev ? prev.end_time : 0, high = next ? next.start_time : clip.duration;
+      let s = drag.baseStart, e = drag.baseEnd;
+      if (drag.mode === "move") {
+        const len = e - s;
+        s = Math.min(Math.max(low, s + delta), Math.max(low, high - len));
+        e = s + len;
+      } else if (drag.mode === "left") {
+        s = Math.min(Math.max(low, snapTime(s + delta, false)), e - 0.05);
+      } else {
+        e = Math.max(Math.min(high, snapTime(e + delta, true)), s + 0.05);
+      }
+      setCaptions((list) => list.map((c, i) => (i === drag.index ? { ...c, start_time: round3(s), end_time: round3(e) } : c)));
+      setDirtyCaptions(true);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      captionDragRef.current = null;
+      setNotice("Posisi caption diubah lewat timeline — klik Simpan Caption untuk menerapkan.");
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
   }
 
   function onTimelinePointerDown(event: React.PointerEvent<HTMLDivElement>) {
@@ -589,6 +749,33 @@ export default function ClipEditorPage() {
     if (result) { applyClip(result); setNotice("Style & mode subtitle tersimpan."); }
   }
 
+  async function saveCreatorExtras() {
+    if (!clip) return;
+    const result = await run("extras", () => updateClip(clip.id, { audio_profile: audioProfile, headline, watermark, progress_bar: progressBar }), "Gagal menyimpan audio/overlay.");
+    if (result) { applyClip(result); setNotice("Audio dan overlay tersimpan."); }
+  }
+
+  async function generateCopy() {
+    if (!clip) return;
+    const result = await run("copy", () => generateAICopy(clip.id, { platform: copyPlatform, language: copyLanguage }), "Gagal membuat AI Copy.");
+    if (result) { setAiCopy(result); setNotice("AI Copy berhasil dibuat dan disimpan."); }
+  }
+
+  function restoreDraft() {
+    if (!draftInfo) return;
+    const d = draftInfo.data;
+    setTitle(d.title || title); setStartInput(d.startInput || startInput); setEndInput(d.endInput || endInput);
+    setStyle(d.style || style); setCaptions(d.captions || captions); setCaptionMode(d.captionMode || captionMode); setTemplateId(d.captionTemplateId || templateId);
+    setAudioProfile({ ...DEFAULT_AUDIO, ...(d.audioProfile || {}) }); setHeadline({ ...DEFAULT_HEADLINE, ...(d.headline || {}) }); setWatermark({ ...DEFAULT_WATERMARK, ...(d.watermark || {}) }); setProgressBar({ ...DEFAULT_PROGRESS, ...(d.progressBar || {}) });
+    setDirtyStyle(true); setDirtyCaptions(true); setDirtyExtras(true); setDraftInfo(null);
+  }
+
+  function discardDraft() {
+    if (!clip) return;
+    try { window.localStorage.removeItem(`clipforge:draft:${clip.id}`); } catch { /* ignore */ }
+    setDraftInfo(null);
+  }
+
   function updateStyle<K extends keyof ClipStyle>(key: K, value: ClipStyle[K]) { pushHistory(); setStyle((s) => ({ ...s, [key]: value })); setDirtyStyle(true); }
 
   function validateCaptionsLocally(): string | null {
@@ -682,6 +869,7 @@ export default function ClipEditorPage() {
       {!engine && <Card className="mb-5 border-amber-500/30 bg-amber-500/5 p-4 text-sm text-amber-300">Local Engine belum terhubung. Jalankan scripts\dev.ps1.</Card>}
       {error && <div className="mb-4 flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300"><CircleAlert size={16} className="mt-0.5 shrink-0" /> <span className="flex-1">{error}</span><button onClick={() => setError("")}><X size={14} /></button></div>}
       {notice && <div className="mb-4 flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300"><CheckCircle2 size={16} className="mt-0.5 shrink-0" /> <span className="flex-1">{notice}{noticeLink && <a href={noticeLink} className="ml-2 font-medium underline">Buka Render Queue</a>}</span><button onClick={() => { setNotice(""); setNoticeLink(null); }}><X size={14} /></button></div>}
+      {draftInfo && clip && <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200"><AlertTriangle size={16} className="shrink-0" /><span className="flex-1">Ada draft perubahan lokal yang belum disimpan{draftInfo.savedAt ? ` (${new Date(draftInfo.savedAt).toLocaleString("id-ID")})` : ""}.</span><Button type="button" variant="outline" className="px-2.5 py-1 text-xs" onClick={restoreDraft}>Pulihkan draft</Button><Button type="button" variant="outline" className="px-2.5 py-1 text-xs" onClick={discardDraft}>Buang</Button></div>}
 
       {/* Pemilih project / video / clip */}
       <Card className="mb-6 p-5">
@@ -756,6 +944,25 @@ export default function ClipEditorPage() {
                     <video key={clip.source_video_id} ref={videoRef} src={videoAssetUrl(clip.source_video_id, "file")} poster={videoAssetUrl(clip.source_video_id, "thumbnail")} onLoadedMetadata={onLoadedMetadata} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} playsInline className="absolute max-w-none" style={rect ? { width: rect.srcW * (canvasW / rect.cropW), height: rect.srcH * (canvasW / rect.cropW), left: -rect.x * (canvasW / rect.cropW), top: -rect.y * (canvasW / rect.cropW) } : { inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />
                   )}
                   {activeCaption && <SubtitleOverlay caption={activeCaption} style={style} aspect={aspect} canvasW={canvasW} mode={captionMode} time={previewTime} />}
+                  {headline.enabled && headline.text.trim() && (() => {
+                    const [targetW] = targetDimensions(aspect);
+                    const scale = canvasW / targetW;
+                    const pos = headline.position === "top" ? { top: `${headline.margin_v}%` } : headline.position === "bottom" ? { bottom: `${headline.margin_v}%` } : { top: "50%", transform: "translateY(-50%)" };
+                    return <div className="pointer-events-none absolute inset-x-2 z-10 text-center" style={pos as React.CSSProperties}><span style={{ fontFamily: headline.font_family, fontSize: Math.max(10, headline.font_size * scale), fontWeight: headline.bold ? 800 : 400, color: headline.text_color, WebkitTextStroke: `${Math.max(0, headline.outline_width * scale)}px ${headline.outline_color}`, backgroundColor: headline.background_opacity > 0 ? hexToRgba(headline.background_color, headline.background_opacity) : undefined, padding: headline.background_opacity > 0 ? "0.1em 0.4em" : undefined, borderRadius: 6, lineHeight: 1.15 }}>{headline.uppercase ? headline.text.toUpperCase() : headline.text}</span></div>;
+                  })()}
+                  {watermark.enabled && watermark.asset_id && (() => {
+                    const pos = watermark.position;
+                    const m = `${watermark.margin_percent}%`;
+                    const stylePos: React.CSSProperties = { position: "absolute", width: `${watermark.width_percent}%`, opacity: watermark.opacity, zIndex: 10, ...(pos.includes("left") ? { left: m } : { right: m }), ...(pos.startsWith("top") ? { top: m } : { bottom: m }) };
+                    // eslint-disable-next-line @next/next/no-img-element
+                    return <img src={mediaUrl(`/api/assets/${watermark.asset_id}/file`)} alt="Watermark" className="pointer-events-none object-contain" style={stylePos} />;
+                  })()}
+                  {progressBar.enabled && clip.duration > 0 && (
+                    <div className="pointer-events-none absolute inset-x-0 z-10" style={{ height: `${Math.max(4, (progressBar.height / dims[1]) * (canvasW * dims[1] / dims[0]))}px`, [progressBar.position]: 0, backgroundColor: "rgba(0,0,0,0.25)" }}>
+                      <div style={{ width: `${Math.min(100, (previewTime / clip.duration) * 100)}%`, height: "100%", backgroundColor: progressBar.color }} />
+                    </div>
+                  )}
+                  {audioProfile.music_id && <audio ref={previewAudioRef} src={mediaUrl(`/api/music/${audioProfile.music_id}/file`)} preload="auto" loop={audioProfile.music_loop} className="hidden" />}
                   {showSafeArea && aspect === "9:16" && (
                     <div className="pointer-events-none absolute inset-0 z-20" aria-hidden>
                       <div className="absolute inset-x-0 top-0 border-b border-dashed border-white/50 bg-black/25" style={{ height: "10%" }} />
@@ -782,7 +989,8 @@ export default function ClipEditorPage() {
                       <span className="text-[10px] text-muted-foreground">Space · I · O · ←/→ · Ctrl+Z</span>
                     </div>
                   </div>
-                  <div ref={trackRef} onPointerDown={onTimelinePointerDown} className="relative cursor-pointer select-none overflow-hidden rounded-lg border border-border bg-black/50">
+                  <div className="overflow-x-auto">
+                  <div ref={trackRef} onPointerDown={onTimelinePointerDown} className="relative cursor-pointer select-none overflow-hidden rounded-lg border border-border bg-black/50" style={{ width: `${timelineZoom * 100}%`, minWidth: "100%" }}>
                     <div className="flex h-10 w-full">
                       {timelineFrames.length > 0 ? timelineFrames.map((src, i) => (
                         // eslint-disable-next-line @next/next/no-img-element
@@ -799,7 +1007,13 @@ export default function ClipEditorPage() {
                         const d = Math.max(0.01, clip.duration);
                         const left = Math.min(100, Math.max(0, (caption.start_time / d) * 100));
                         const width = Math.min(100 - left, Math.max(0.8, ((caption.end_time - caption.start_time) / d) * 100));
-                        return <span key={caption.id || i} title={caption.text} className={cn("absolute top-1 h-4 overflow-hidden rounded-sm px-1 text-[9px] leading-4", (caption.words?.length || 0) > 0 ? "bg-accent/60 text-white" : "bg-primary/50 text-primary-foreground")} style={{ left: `${left}%`, width: `${width}%` }}>{caption.text}</span>;
+                        return (
+                          <span key={caption.id || i} title={caption.text} onPointerDown={(e) => startCaptionDrag(i, "move", e)} className={cn("absolute top-1 z-[5] flex h-4 cursor-grab touch-none overflow-hidden rounded-sm text-[9px] leading-4", (caption.words?.length || 0) > 0 ? "bg-accent/60 text-white" : "bg-primary/50 text-primary-foreground")} style={{ left: `${left}%`, width: `${width}%` }}>
+                            <span onPointerDown={(e) => startCaptionDrag(i, "left", e)} className="w-1.5 shrink-0 cursor-ew-resize bg-black/40" />
+                            <span className="min-w-0 flex-1 truncate px-0.5 pointer-events-none">{caption.text}</span>
+                            <span onPointerDown={(e) => startCaptionDrag(i, "right", e)} className="w-1.5 shrink-0 cursor-ew-resize bg-black/40" />
+                          </span>
+                        );
                       })}
                     </div>
                     {/* Playhead */}
@@ -808,7 +1022,18 @@ export default function ClipEditorPage() {
                     <div role="slider" aria-label="Geser start klip" tabIndex={-1} onPointerDown={(e) => startTrimDrag("start", e)} className="absolute bottom-0 left-0 top-0 z-20 flex w-5 cursor-ew-resize items-center justify-center bg-primary/25 hover:bg-primary/40"><span className="h-8 w-1 rounded-full bg-primary" /></div>
                     <div role="slider" aria-label="Geser end klip" tabIndex={-1} onPointerDown={(e) => startTrimDrag("end", e)} className="absolute bottom-0 right-0 top-0 z-20 flex w-5 cursor-ew-resize items-center justify-center bg-primary/25 hover:bg-primary/40"><span className="h-8 w-1 rounded-full bg-primary" /></div>
                   </div>
-                  <div className="mt-1 flex justify-between text-[10px] text-muted-foreground"><span>{formatTimecode(clip.start_time)}</span><span>Drag handle kiri/kanan untuk trim (snap ke caption/kata) · klik timeline untuk seek</span><span>{formatTimecode(clip.end_time)}</span></div>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                    <span>{formatTimecode(clip.start_time)}</span>
+                    <div className="flex items-center gap-1">
+                      <span className="mr-1">Zoom</span>
+                      <button type="button" onClick={() => setTimelineZoom((z) => Math.max(1, round3(z - 0.5)))} className="rounded border border-border px-1.5 hover:bg-muted" aria-label="Zoom out timeline">−</button>
+                      <span className="w-8 text-center font-mono">{timelineZoom.toFixed(1)}×</span>
+                      <button type="button" onClick={() => setTimelineZoom((z) => Math.min(6, z + 0.5))} className="rounded border border-border px-1.5 hover:bg-muted" aria-label="Zoom in timeline">+</button>
+                    </div>
+                    <span>Geser blok caption untuk memindah · tepi blok untuk resize · drag tepi klip untuk trim</span>
+                    <span>{formatTimecode(clip.end_time)}</span>
+                  </div>
                 </div>
               </>
             ) : (
@@ -824,7 +1049,7 @@ export default function ClipEditorPage() {
           ) : (
             <>
               <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-border pb-4">
-                {([["trim", "Trim & Rasio", Scissors], ["captions", "Subtitle", FileText], ["style", "Style Subtitle", Type], ["crop", "Smart Crop", Crop]] as const).map(([key, label, Icon]) => (
+                {([["trim", "Trim & Rasio", Scissors], ["captions", "Subtitle", FileText], ["style", "Style Subtitle", Type], ["crop", "Smart Crop", Crop], ["audio", "Audio", Film], ["overlay", "Overlay", Sparkles], ["copy", "AI Copy", Type]] as const).map(([key, label, Icon]) => (
                   <button key={key} type="button" onClick={() => setTab(key)} className={cn("flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition", tab === key ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground")}><Icon size={15} />{label}{key === "captions" && dirtyCaptions && <span className="size-1.5 rounded-full bg-amber-400" />}{key === "style" && dirtyStyle && <span className="size-1.5 rounded-full bg-amber-400" />}</button>
                 ))}
                 <Button type="button" className="ml-auto" onClick={() => openRenderModal(clip)}><Clapperboard size={15} className="mr-2" />Render Clip</Button>
@@ -936,7 +1161,7 @@ export default function ClipEditorPage() {
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div><label className="mb-2 block text-sm font-medium" htmlFor="fontFamily">Font</label><select id="fontFamily" value={style.font_family} onChange={(e) => updateStyle("font_family", e.target.value)} className="select">{FONTS.map((font) => <option key={font} value={font} style={{ fontFamily: font }}>{font}</option>)}</select></div>
                     <div><label className="mb-2 block text-sm font-medium" htmlFor="captionMode">Mode caption</label><select id="captionMode" value={captionMode} onChange={(e) => { pushHistory(); setCaptionMode(e.target.value); setDirtyStyle(true); }} className="select">{Object.entries(CAPTION_MODE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></div>
-                    <div><label className="mb-2 block text-sm font-medium" htmlFor="captionTemplate">Template</label><select id="captionTemplate" value={templateId} onChange={(e) => applyTemplate(e.target.value)} className="select"><option value="">Custom / default</option>{templates.map((template) => <option key={template.id} value={template.id}>{template.name}{template.is_builtin ? " · built-in" : ""}</option>)}</select></div>
+                    <div><label className="mb-2 block text-sm font-medium" htmlFor="captionTemplate">Template</label><select id="captionTemplate" value={templateId} onChange={(e) => applyTemplate(e.target.value)} className="select"><option value="">Custom / default</option>{templates.map((template) => <option key={template.id} value={template.id}>{template.name}{template.is_builtin ? " · built-in" : ""}</option>)}</select><div className="mt-2 flex gap-2"><Button type="button" variant="outline" className="px-2 py-1 text-[11px]" onClick={saveCurrentAsTemplate}><Save size={12} className="mr-1" />Simpan template</Button>{templateId && !templates.find((t) => t.id === templateId)?.is_builtin && <button type="button" onClick={() => removeCustomTemplate(templateId, templates.find((t) => t.id === templateId)?.name || "template")} className="text-[11px] text-red-300 hover:underline">Hapus custom</button>}</div></div>
                     <div><label className="mb-2 block text-sm font-medium" htmlFor="fontSize">Ukuran font: {style.font_size}px <span className="text-xs font-normal text-muted-foreground">(kanvas {dims[0]}px)</span></label><input id="fontSize" type="range" min={24} max={120} step={1} value={style.font_size} onChange={(e) => updateStyle("font_size", Number(e.target.value))} className="w-full accent-[hsl(var(--primary))]" /></div>
                   </div>
                   <div className="flex flex-wrap gap-5">
@@ -963,6 +1188,103 @@ export default function ClipEditorPage() {
                     <Button type="button" variant="outline" onClick={() => { setStyle({ ...DEFAULT_STYLE }); setDirtyStyle(true); }}>Reset ke Default</Button>
                     {dirtyStyle && <span className="self-center text-xs text-amber-300">Style belum disimpan — preview memakai nilai sementara.</span>}
                   </div>
+                </div>
+              )}
+
+              {tab === "audio" && (
+                <div className="space-y-5">
+                  <div className="rounded-lg border border-border bg-background/50 p-3 text-xs text-muted-foreground">Musik hanya dari file yang Anda unggah sendiri (library lokal <code>data/music</code>). Tidak ada audio bawaan. Ducking (musik mengecil saat ada suara) hanya diterapkan saat render.</div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-2 block text-sm font-medium" htmlFor="musicSelect">Background music</label>
+                      <select id="musicSelect" value={audioProfile.music_id || ""} onChange={(e) => { setAudioProfile((p) => ({ ...p, music_id: e.target.value || null })); setDirtyExtras(true); }} className="select"><option value="">— tanpa musik —</option>{music.map((track) => <option key={track.id} value={track.id}>{track.title} ({track.duration_seconds ? `${track.duration_seconds.toFixed(1)} dtk` : "audio"})</option>)}</select>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <label className="cursor-pointer rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-muted"><Upload size={12} className="mr-1 inline" />Upload musik<input type="file" accept=".mp3,.wav,.m4a,.aac,.ogg,.flac" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) uploadMusicFile(f); }} /></label>
+                        {audioProfile.music_id && <button type="button" className="text-xs text-red-300 hover:underline" onClick={() => { const t = music.find((m) => m.id === audioProfile.music_id); if (t) removeMusicTrack(t.id, t.title); }}>Hapus dari library</button>}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="mb-2 block text-sm font-medium" htmlFor="musicVolume">Volume musik: {audioProfile.music_volume_db} dB</label>
+                      <input id="musicVolume" type="range" min={-40} max={0} step={1} value={audioProfile.music_volume_db} onChange={(e) => { setAudioProfile((p) => ({ ...p, music_volume_db: Number(e.target.value) })); setDirtyExtras(true); }} className="w-full accent-[hsl(var(--primary))]" />
+                      <div className="mt-3 flex flex-wrap gap-4">
+                        <Toggle label="Ducking" checked={audioProfile.music_ducking} onChange={(v) => { setAudioProfile((p) => ({ ...p, music_ducking: v })); setDirtyExtras(true); }} />
+                        <Toggle label="Loop musik" checked={audioProfile.music_loop} onChange={(v) => { setAudioProfile((p) => ({ ...p, music_loop: v })); setDirtyExtras(true); }} />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <div><label className="mb-2 block text-sm font-medium" htmlFor="fadeIn">Fade in (dtk)</label><Input id="fadeIn" type="number" min={0} max={10} step={0.1} value={audioProfile.fade_in} onChange={(e) => { setAudioProfile((p) => ({ ...p, fade_in: Number(e.target.value) })); setDirtyExtras(true); }} /></div>
+                    <div><label className="mb-2 block text-sm font-medium" htmlFor="fadeOut">Fade out (dtk)</label><Input id="fadeOut" type="number" min={0} max={10} step={0.1} value={audioProfile.fade_out} onChange={(e) => { setAudioProfile((p) => ({ ...p, fade_out: Number(e.target.value) })); setDirtyExtras(true); }} /></div>
+                    <div><label className="mb-2 block text-sm font-medium" htmlFor="targetLufs">Target loudness (LUFS)</label><Input id="targetLufs" type="number" min={-24} max={-8} step={0.5} value={audioProfile.target_lufs} onChange={(e) => { setAudioProfile((p) => ({ ...p, target_lufs: Number(e.target.value) })); setDirtyExtras(true); }} /></div>
+                    <div className="flex items-end pb-2"><Toggle label="Normalisasi loudness" checked={audioProfile.normalize} onChange={(v) => { setAudioProfile((p) => ({ ...p, normalize: v })); setDirtyExtras(true); }} /></div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 border-t border-border pt-5">
+                    <Button type="button" onClick={saveCreatorExtras} disabled={busy === "extras" || !dirtyExtras}>{busy === "extras" ? <Loader2 size={15} className="mr-2 animate-spin" /> : <Save size={15} className="mr-2" />}Simpan Audio & Overlay</Button>
+                    {dirtyExtras && <span className="text-xs text-amber-300">Perubahan audio/overlay belum disimpan.</span>}
+                  </div>
+                </div>
+              )}
+
+              {tab === "overlay" && (
+                <div className="space-y-5">
+                  <div className="rounded-xl border border-border p-4">
+                    <div className="mb-3 flex items-center justify-between"><p className="text-sm font-semibold">Hook headline</p><Toggle label="Aktif" checked={headline.enabled} onChange={(v) => { setHeadline((p) => ({ ...p, enabled: v })); setDirtyExtras(true); }} /></div>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="sm:col-span-2"><label className="mb-2 block text-sm font-medium" htmlFor="headlineText">Teks headline</label><Input id="headlineText" value={headline.text} maxLength={160} onChange={(e) => { setHeadline((p) => ({ ...p, text: e.target.value })); setDirtyExtras(true); }} placeholder="Judul besar di atas subtitle" /></div>
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="headlineFont">Font</label><select id="headlineFont" value={headline.font_family} onChange={(e) => { setHeadline((p) => ({ ...p, font_family: e.target.value })); setDirtyExtras(true); }} className="select">{FONTS.map((f) => <option key={f} value={f}>{f}</option>)}</select></div>
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="headlineSize">Ukuran: {headline.font_size}px</label><input id="headlineSize" type="range" min={24} max={160} value={headline.font_size} onChange={(e) => { setHeadline((p) => ({ ...p, font_size: Number(e.target.value) })); setDirtyExtras(true); }} className="w-full accent-[hsl(var(--primary))]" /></div>
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="headlinePos">Posisi</label><select id="headlinePos" value={headline.position} onChange={(e) => { setHeadline((p) => ({ ...p, position: e.target.value as HeadlineProfile["position"] })); setDirtyExtras(true); }} className="select"><option value="top">Atas</option><option value="middle">Tengah</option><option value="bottom">Bawah</option></select></div>
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="headlineMargin">Margin vertikal: {headline.margin_v}%</label><input id="headlineMargin" type="range" min={3} max={30} value={headline.margin_v} onChange={(e) => { setHeadline((p) => ({ ...p, margin_v: Number(e.target.value) })); setDirtyExtras(true); }} className="w-full accent-[hsl(var(--primary))]" /></div>
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-4"><Toggle label="Bold" checked={headline.bold} onChange={(v) => { setHeadline((p) => ({ ...p, bold: v })); setDirtyExtras(true); }} /><Toggle label="HURUF BESAR" checked={headline.uppercase} onChange={(v) => { setHeadline((p) => ({ ...p, uppercase: v })); setDirtyExtras(true); }} /></div>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-3"><ColorField id="headlineTextColor" label="Warna teks" value={headline.text_color} onChange={(v) => { setHeadline((p) => ({ ...p, text_color: v })); setDirtyExtras(true); }} /><ColorField id="headlineOutlineColor" label="Warna outline" value={headline.outline_color} onChange={(v) => { setHeadline((p) => ({ ...p, outline_color: v })); setDirtyExtras(true); }} /><ColorField id="headlineBgColor" label="Warna background" value={headline.background_color} onChange={(v) => { setHeadline((p) => ({ ...p, background_color: v })); setDirtyExtras(true); }} /></div>
+                    <div className="mt-3 grid gap-4 sm:grid-cols-2"><div><label className="mb-2 block text-xs text-muted-foreground" htmlFor="headlineOutline">Tebal outline: {headline.outline_width}px</label><input id="headlineOutline" type="range" min={0} max={10} value={headline.outline_width} onChange={(e) => { setHeadline((p) => ({ ...p, outline_width: Number(e.target.value) })); setDirtyExtras(true); }} className="w-full accent-[hsl(var(--primary))]" /></div><div><label className="mb-2 block text-xs text-muted-foreground" htmlFor="headlineBgOpacity">Opacity background: {Math.round(headline.background_opacity * 100)}%</label><input id="headlineBgOpacity" type="range" min={0} max={1} step={0.05} value={headline.background_opacity} onChange={(e) => { setHeadline((p) => ({ ...p, background_opacity: Number(e.target.value) })); setDirtyExtras(true); }} className="w-full accent-[hsl(var(--primary))]" /></div></div>
+                  </div>
+
+                  <div className="rounded-xl border border-border p-4">
+                    <div className="mb-3 flex items-center justify-between"><p className="text-sm font-semibold">Watermark / logo</p><Toggle label="Aktif" checked={watermark.enabled} onChange={(v) => { setWatermark((p) => ({ ...p, enabled: v })); setDirtyExtras(true); }} /></div>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="watermarkAsset">Aset logo</label><select id="watermarkAsset" value={watermark.asset_id || ""} onChange={(e) => { setWatermark((p) => ({ ...p, asset_id: e.target.value || null })); setDirtyExtras(true); }} className="select"><option value="">— pilih logo —</option>{assets.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.width}×{a.height})</option>)}</select><div className="mt-2 flex flex-wrap items-center gap-2"><label className="cursor-pointer rounded-lg border border-border px-2.5 py-1.5 text-xs hover:bg-muted"><Upload size={12} className="mr-1 inline" />Upload logo (PNG/JPG/WebP)<input type="file" accept=".png,.jpg,.jpeg,.webp" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) uploadLogoFile(f); }} /></label>{watermark.asset_id && <button type="button" className="text-xs text-red-300 hover:underline" onClick={() => { const a = assets.find((x) => x.id === watermark.asset_id); if (a) removeLogoAsset(a.id, a.name); }}>Hapus aset</button>}</div></div>
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="watermarkPos">Posisi</label><select id="watermarkPos" value={watermark.position} onChange={(e) => { setWatermark((p) => ({ ...p, position: e.target.value as WatermarkProfile["position"] })); setDirtyExtras(true); }} className="select"><option value="top-left">Kiri atas</option><option value="top-right">Kanan atas</option><option value="bottom-left">Kiri bawah</option><option value="bottom-right">Kanan bawah</option></select></div>
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="watermarkOpacity">Opacity: {Math.round(watermark.opacity * 100)}%</label><input id="watermarkOpacity" type="range" min={0.05} max={1} step={0.05} value={watermark.opacity} onChange={(e) => { setWatermark((p) => ({ ...p, opacity: Number(e.target.value) })); setDirtyExtras(true); }} className="w-full accent-[hsl(var(--primary))]" /></div>
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="watermarkWidth">Lebar: {watermark.width_percent}% kanvas</label><input id="watermarkWidth" type="range" min={5} max={40} value={watermark.width_percent} onChange={(e) => { setWatermark((p) => ({ ...p, width_percent: Number(e.target.value) })); setDirtyExtras(true); }} className="w-full accent-[hsl(var(--primary))]" /></div>
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="watermarkMargin">Margin: {watermark.margin_percent}%</label><input id="watermarkMargin" type="range" min={1} max={15} value={watermark.margin_percent} onChange={(e) => { setWatermark((p) => ({ ...p, margin_percent: Number(e.target.value) })); setDirtyExtras(true); }} className="w-full accent-[hsl(var(--primary))]" /></div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-border p-4">
+                    <div className="mb-3 flex items-center justify-between"><p className="text-sm font-semibold">Progress bar</p><Toggle label="Aktif" checked={progressBar.enabled} onChange={(v) => { setProgressBar((p) => ({ ...p, enabled: v })); setDirtyExtras(true); }} /></div>
+                    <div className="grid gap-4 sm:grid-cols-3">
+                      <ColorField id="progressColor" label="Warna bar" value={progressBar.color} onChange={(v) => { setProgressBar((p) => ({ ...p, color: v })); setDirtyExtras(true); }} />
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="progressHeight">Tinggi: {progressBar.height}px</label><input id="progressHeight" type="range" min={4} max={40} value={progressBar.height} onChange={(e) => { setProgressBar((p) => ({ ...p, height: Number(e.target.value) })); setDirtyExtras(true); }} className="w-full accent-[hsl(var(--primary))]" /></div>
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="progressPos">Posisi</label><select id="progressPos" value={progressBar.position} onChange={(e) => { setProgressBar((p) => ({ ...p, position: e.target.value as ProgressProfile["position"] })); setDirtyExtras(true); }} className="select"><option value="bottom">Bawah</option><option value="top">Atas</option></select></div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 border-t border-border pt-5">
+                    <Button type="button" onClick={saveCreatorExtras} disabled={busy === "extras" || !dirtyExtras}>{busy === "extras" ? <Loader2 size={15} className="mr-2 animate-spin" /> : <Save size={15} className="mr-2" />}Simpan Audio & Overlay</Button>
+                    {dirtyExtras && <span className="text-xs text-amber-300">Perubahan audio/overlay belum disimpan.</span>}
+                  </div>
+                </div>
+              )}
+
+              {tab === "copy" && (
+                <div className="space-y-4">
+                  <p className="text-xs leading-5 text-muted-foreground">Generate judul, hook, deskripsi, hashtag, dan CTA memakai provider AI yang sama dengan deteksi klip. Default bahasa mengikuti bahasa transkrip klip. Hasil disimpan di <code>clips.ai_copy</code>.</p>
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div><label className="mb-2 block text-sm font-medium" htmlFor="copyPlatform">Platform</label><select id="copyPlatform" value={copyPlatform} onChange={(e) => setCopyPlatform(e.target.value)} className="select"><option value="general">Umum</option><option value="tiktok">TikTok</option><option value="reels">Instagram Reels</option><option value="shorts">YouTube Shorts</option></select></div>
+                    <div><label className="mb-2 block text-sm font-medium" htmlFor="copyLanguage">Bahasa</label><select id="copyLanguage" value={copyLanguage} onChange={(e) => setCopyLanguage(e.target.value)} className="select"><option value="auto">Ikuti transkrip</option><option value="id">Indonesia</option><option value="en">English</option></select></div>
+                    <Button type="button" onClick={generateCopy} disabled={busy === "copy"}>{busy === "copy" ? <Loader2 size={15} className="mr-2 animate-spin" /> : <Sparkles size={15} className="mr-2" />}{busy === "copy" ? "Membuat..." : "Generate AI Copy"}</Button>
+                  </div>
+                  {aiCopy ? (
+                    <div className="space-y-4 rounded-xl border border-border p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground"><span>{aiCopy.platform} · {aiCopy.language} · {aiCopy.provider}/{aiCopy.model}</span><span>{aiCopy.generated_at ? new Date(aiCopy.generated_at).toLocaleString("id-ID") : ""}</span></div>
+                      <div><p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Judul</p><ul className="space-y-1.5">{aiCopy.result.titles.map((t, i) => <li key={i} className="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-sm"><span className="min-w-0 flex-1">{t}</span><button type="button" className="shrink-0 text-xs text-primary hover:underline" onClick={() => { pushHistory(); setTitle(t); setNotice("Judul clip diisi dari AI Copy — klik Simpan Perubahan di tab Trim untuk menyimpan."); }}>Pakai sebagai judul</button><button type="button" className="shrink-0 text-xs text-muted-foreground hover:text-foreground" onClick={() => navigator.clipboard?.writeText(t)}>Salin</button></li>)}</ul></div>
+                      {aiCopy.result.hooks.length > 0 && <div><p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Hook</p><ul className="space-y-1.5">{aiCopy.result.hooks.map((t, i) => <li key={i} className="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-sm"><span className="min-w-0 flex-1">{t}</span><button type="button" className="shrink-0 text-xs text-muted-foreground hover:text-foreground" onClick={() => navigator.clipboard?.writeText(t)}>Salin</button></li>)}</ul></div>}
+                      {aiCopy.result.description && <div><p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Deskripsi</p><p className="rounded-lg border border-border p-3 text-sm">{aiCopy.result.description}</p><button type="button" className="mt-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => navigator.clipboard?.writeText(aiCopy.result.description)}>Salin deskripsi</button></div>}
+                      {aiCopy.result.hashtags.length > 0 && <div><p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Hashtag</p><div className="flex flex-wrap gap-1.5">{aiCopy.result.hashtags.map((t, i) => <button key={i} type="button" title="Klik untuk salin" onClick={() => navigator.clipboard?.writeText(`#${t}`)} className="rounded-full border border-border px-2 py-0.5 text-xs hover:bg-muted">#{t}</button>)}</div><button type="button" className="mt-2 text-xs text-muted-foreground hover:text-foreground" onClick={() => navigator.clipboard?.writeText(aiCopy.result.hashtags.map((t) => `#${t}`).join(" "))}>Salin semua hashtag</button></div>}
+                      {aiCopy.result.cta && <div><p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">CTA</p><p className="rounded-lg border border-border p-3 text-sm">{aiCopy.result.cta}</p></div>}
+                    </div>
+                  ) : <p className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">Belum ada AI Copy untuk clip ini.</p>}
                 </div>
               )}
 
@@ -1014,12 +1336,33 @@ export default function ClipEditorPage() {
                     <p className="font-medium">Preset: {preset?.label ?? renderModal.preset}</p>
                     <p className="mt-1 text-xs text-muted-foreground">{preset ? `${preset.width}×${preset.height} · rasio ${preset.aspect_ratio}` : ""} · MP4 H.264/AAC · subtitle terbakar · {clip?.caption_style ? "" : ""}smart crop sesuai editor</p>
                   </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-2 block text-sm font-medium" htmlFor="renderQuality">Kualitas</label>
+                      <select id="renderQuality" value={renderModal.quality} onChange={(e) => setRenderModal({ ...renderModal, quality: e.target.value as "full" | "720p" })} disabled={rendering} className="select">
+                        <option value="full">Full (1080p / 1920 lebar)</option>
+                        <option value="720p">720p (lebih cepat & kecil)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <span className="mb-2 block text-sm font-medium">Varian rasio tambahan</span>
+                      <div className="flex flex-wrap gap-3 pt-1.5">
+                        {renderPresets.filter((p) => p.key !== renderModal.preset).map((p) => (
+                          <label key={p.key} className="flex items-center gap-1.5 text-xs">
+                            <input type="checkbox" className="size-4 accent-[hsl(var(--primary))]" checked={renderModal.variants.includes(p.key)} disabled={rendering} onChange={(e) => setRenderModal({ ...renderModal, variants: e.target.checked ? [...renderModal.variants, p.key] : renderModal.variants.filter((key) => key !== p.key) })} />
+                            {p.label} ({p.width}×{p.height})
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                   <div>
                     <label className="mb-2 block text-sm font-medium" htmlFor="renderFilename">Nama file output</label>
                     <Input id="renderFilename" value={renderModal.filename} onChange={(e) => setRenderModal({ ...renderModal, filename: e.target.value })} maxLength={140} disabled={rendering} placeholder="nama-file.mp4" />
                     <p className="mt-1 text-xs text-muted-foreground">Disimpan di folder <code>output\</code>. Ekstensi otomatis <code>.mp4</code>; bila nama sudah ada, file baru diberi sufiks <code>-2</code>, <code>-3</code>, dst.</p>
                   </div>
-                  {dirtyCaptions || dirtyStyle || trimDirty ? <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-300"><AlertTriangle size={14} className="mt-0.5 shrink-0" /> Ada perubahan editor yang belum disimpan. Render memakai data yang tersimpan di database.</p> : null}
+                  {dirtyCaptions || dirtyStyle || dirtyExtras || trimDirty ? <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-300"><AlertTriangle size={14} className="mt-0.5 shrink-0" /> Ada perubahan editor yang belum disimpan. Render memakai data yang tersimpan di database.</p> : null}
+                  <p className="text-xs text-muted-foreground">Cover JPG dibuat otomatis untuk setiap render final (bukan draft preview) dan bisa diunduh di Render Queue.</p>
                   <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-4">
                     <Button type="button" variant="outline" onClick={() => setRenderModal(null)} disabled={rendering}>Batal</Button>
                     <Button type="button" variant="outline" onClick={previewDraft} disabled={rendering} title="Draft cepat 480p, durasi maks RENDER_PREVIEW_SECONDS, output sementara di data/work/previews"><Film size={15} className="mr-2" />Draft Preview (480p)</Button>

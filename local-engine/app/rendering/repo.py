@@ -30,6 +30,7 @@ def output_to_dict(output: RenderOutput) -> dict:
         "width": output.width,
         "height": output.height,
         "duration_seconds": output.duration_seconds,
+        "cover_path": getattr(output, "cover_path", None),
         "created_at": iso_utc(output.created_at),
     }
 
@@ -62,6 +63,7 @@ def render_job_to_dict(
         "estimated_output_bytes": getattr(job, "estimated_output_bytes", None),
         "preview_only": bool(getattr(job, "preview_only", False)),
         "preview_expires_at": iso_utc(getattr(job, "preview_expires_at", None)),
+        "quality": getattr(job, "quality", "full") or "full",
         "created_at": iso_utc(job.created_at),
         "started_at": iso_utc(job.started_at),
         "finished_at": iso_utc(job.finished_at),

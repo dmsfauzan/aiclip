@@ -17,7 +17,7 @@ from app.core.errors import AppError, ConflictError, ValidationAppError
 from app.core.jobs import JobRegistry
 from app.core.logging import get_logger
 from app.core.paths import sanitize_filename, validate_managed_path
-from app.rendering.presets import resolve_preset
+from app.rendering.presets import PRESETS, resolve_preset
 from app.rendering.queue import RenderQueue
 from app.rendering.repo import (
     ACTIVE_STATUSES,
@@ -27,8 +27,14 @@ from app.rendering.repo import (
 )
 from app.storage.db import session_scope
 from app.storage.models import Clip, Project, RenderJob, RenderOutput
+from app.storage.repo import get_preference
 
 logger = get_logger(__name__)
+
+DEFAULT_NAMING_PATTERN = "{title}-{preset}"
+NAMING_TOKENS = ("title", "preset", "project", "date")
+NAMING_TOKEN_RE = re.compile(r"\{([^{}]*)\}")
+QUALITY_OPTIONS = ("full", "720p")
 
 
 def slugify(text: str, fallback: str = "clip", max_length: int = 60) -> str:
@@ -37,21 +43,86 @@ def slugify(text: str, fallback: str = "clip", max_length: int = 60) -> str:
     return value or fallback
 
 
-def default_output_filename(clip: Clip, preset_key: str) -> str:
-    return f"{slugify(clip.title, 'clip')}-{preset_key}.mp4"
+def validate_naming_pattern(pattern: str | None) -> str:
+    """Validasi pola nama file render: token dikenal, tanpa kurung kurawal menggantung."""
+    value = (pattern or "").strip()
+    if not value:
+        raise ValidationAppError("INVALID_NAMING_PATTERN", "Pola nama file tidak boleh kosong.")
+    unknown = sorted({token for token in NAMING_TOKEN_RE.findall(value) if token not in NAMING_TOKENS})
+    if unknown:
+        raise ValidationAppError(
+            "INVALID_NAMING_PATTERN",
+            f"Token tidak dikenal: {', '.join('{' + t + '}' for t in unknown)}. Pilihan: "
+            f"{', '.join('{' + t + '}' for t in NAMING_TOKENS)}.",
+        )
+    if "{" in NAMING_TOKEN_RE.sub("", value) or "}" in NAMING_TOKEN_RE.sub("", value):
+        raise ValidationAppError("INVALID_NAMING_PATTERN", "Pola nama file memiliki kurung kurawal yang tidak berpasangan.")
+    return value
 
 
-def normalize_output_filename(raw: str | None, clip: Clip, preset_key: str) -> str:
-    """Nama file dari pengguna disanitasi dan selalu berekstensi .mp4."""
+def get_naming_pattern(session: Session) -> str:
+    raw = get_preference(session, "render_naming_pattern", DEFAULT_NAMING_PATTERN)
+    try:
+        return validate_naming_pattern(str(raw))
+    except ValidationAppError:
+        return DEFAULT_NAMING_PATTERN
+
+
+def default_output_filename(clip: Clip, preset_key: str, pattern: str | None = None, project_name: str | None = None) -> str:
+    values = {
+        "title": slugify(clip.title, "clip"),
+        "preset": preset_key,
+        "project": slugify(project_name or "project", "project"),
+        "date": datetime.now().strftime("%Y%m%d"),
+    }
+    rendered = NAMING_TOKEN_RE.sub(lambda match: values.get(match.group(1), match.group(1)), pattern or DEFAULT_NAMING_PATTERN)
+    name = sanitize_filename(rendered, default=f"{values['title']}-{preset_key}", max_length=140)
+    if not name.lower().endswith(".mp4"):
+        name = f"{name}.mp4"
+    return name
+
+
+def normalize_output_filename(
+    raw: str | None, clip: Clip, preset_key: str, pattern: str | None = None, project_name: str | None = None,
+) -> str:
+    """Nama file dari pengguna disanitasi dan selalu berekstensi .mp4; kosong → pola preferensi."""
+    fallback = default_output_filename(clip, preset_key, pattern, project_name)
     if raw is None or not str(raw).strip():
-        return default_output_filename(clip, preset_key)
-    name = sanitize_filename(str(raw).strip(), default=f"{slugify(clip.title, 'clip')}-{preset_key}.mp4", max_length=140)
+        return fallback
+    name = sanitize_filename(str(raw).strip(), default=fallback, max_length=140)
     if not name.lower().endswith(".mp4"):
         stem = Path(name).stem if Path(name).suffix else name
         name = f"{stem}.mp4"
     if name.lower() == ".mp4":
-        name = default_output_filename(clip, preset_key)
+        name = fallback
     return name
+
+
+def validate_quality(quality: str | None) -> str:
+    value = (quality or "full").strip().lower()
+    if value not in QUALITY_OPTIONS:
+        raise ValidationAppError("INVALID_QUALITY", f"Kualitas '{quality}' tidak dikenal. Pilihan: {', '.join(QUALITY_OPTIONS)}.")
+    return value
+
+
+def validate_variants(variants: list[str] | None) -> list[str] | None:
+    if variants is None:
+        return None
+    keys = [str(v).strip().lower() for v in variants]
+    if not keys or any(not key for key in keys):
+        raise ValidationAppError("INVALID_VARIANTS", "Pilih minimal satu varian preset.")
+    if len(set(keys)) != len(keys):
+        raise ValidationAppError("INVALID_VARIANTS", "Varian preset tidak boleh duplikat.")
+    unknown = [key for key in keys if key not in PRESETS]
+    if unknown:
+        raise ValidationAppError("INVALID_VARIANTS", f"Preset tidak dikenal: {', '.join(unknown)}.")
+    return keys
+
+
+def variant_filename(base: str, preset_key: str) -> str:
+    stem = Path(base).stem
+    suffix = Path(base).suffix or ".mp4"
+    return f"{stem}-{preset_key}{suffix}"
 
 
 def _job_detail(session: Session, queue: RenderQueue | None, render_job_id: str) -> dict:
@@ -70,17 +141,33 @@ def _job_detail(session: Session, queue: RenderQueue | None, render_job_id: str)
     return render_job_to_dict(job, clip_title=clip_title, project_id=project_id, project_name=project_name, queue_position=position)
 
 
-def _prepare_item(session: Session, clip_id: str, preset_key: str | None, filename: str | None) -> tuple[Clip, str, str]:
+def _prepare_targets(
+    session: Session, clip_id: str, preset_key: str | None, filename: str | None, variants: list[str] | None,
+) -> list[tuple[Clip, str, str]]:
+    """Hasilkan daftar (clip, preset, filename). Variants → satu job per preset dengan batch_id sama."""
     clip = get_clip_or_404(session, clip_id)
     video = get_source_video(session, clip.source_video_id)
     if not video.width or not video.height:
         raise ValidationAppError("INVALID_SOURCE_SIZE", "Resolusi video sumber tidak diketahui; impor ulang video.")
     if not clip.duration or clip.duration <= 0:
         raise ValidationAppError("INVALID_CLIP_RANGE", "Durasi clip tidak valid.")
-    preset = resolve_preset(clip.aspect_ratio, preset_key)
+    variant_keys = validate_variants(variants)
     if clip_running_job(session, clip.id) is not None:
         raise ConflictError("RENDER_ALREADY_ACTIVE", f"Clip \"{clip.title}\" masih dalam antrean atau sedang dirender.")
-    return clip, preset.key, normalize_output_filename(filename, clip, preset.key)
+    project = session.get(Project, clip.project_id)
+    pattern = get_naming_pattern(session)
+    project_name = project.name if project is not None else None
+    raw_name = (filename or "").strip() or None
+    if variant_keys:
+        targets = []
+        for key in variant_keys:
+            base = normalize_output_filename(raw_name, clip, key, pattern, project_name)
+            name = variant_filename(base, key) if (raw_name and len(variant_keys) > 1) else base
+            targets.append((clip, key, name))
+        return targets
+    preset = resolve_preset(clip.aspect_ratio, preset_key)
+    name = normalize_output_filename(raw_name, clip, preset.key, pattern, project_name)
+    return [(clip, preset.key, name)]
 
 
 def estimate_output_bytes(duration_seconds: float) -> int:
@@ -106,7 +193,10 @@ def estimate_render_seconds(session: Session, preset_key: str, duration: float) 
     return round(max(1.0, float(duration)) / max(0.05, average_speed), 1)
 
 
-def _insert_job(session: Session, jobs: JobRegistry, queue: RenderQueue | None, clip: Clip, preset_key: str, filename: str, batch_id: str | None, *, preview_only: bool = False) -> str:
+def _insert_job(
+    session: Session, jobs: JobRegistry, queue: RenderQueue | None, clip: Clip, preset_key: str, filename: str,
+    batch_id: str | None, *, preview_only: bool = False, quality: str = "full",
+) -> str:
     settings = get_settings()
     job_id = uuid.uuid4().hex
     duration = min(float(clip.duration), float(settings.render_preview_seconds)) if preview_only else float(clip.duration)
@@ -116,7 +206,7 @@ def _insert_job(session: Session, jobs: JobRegistry, queue: RenderQueue | None, 
         id=job_id, clip_id=clip.id, status="pending", progress=0.0, preset=preset_key,
         output_filename=filename, batch_id=batch_id,
         message="Menunggu antrean preview" if preview_only else "Menunggu antrean render",
-        preview_only=preview_only, preview_expires_at=expires,
+        preview_only=preview_only, preview_expires_at=expires, quality=quality,
         estimated_seconds=estimate_render_seconds(session, preset_key, duration),
         estimated_output_bytes=estimate_output_bytes(duration),
     )
@@ -127,11 +217,25 @@ def _insert_job(session: Session, jobs: JobRegistry, queue: RenderQueue | None, 
     return job_id
 
 
-def create_render_job(session: Session, jobs: JobRegistry, queue: RenderQueue | None, clip_id: str, preset_key: str | None = None, filename: str | None = None) -> dict:
-    clip, resolved_preset, resolved_name = _prepare_item(session, clip_id, preset_key, filename)
-    ensure_render_space([clip.duration])
-    job_id = _insert_job(session, jobs, queue, clip, resolved_preset, resolved_name, None)
-    return _job_detail(session, queue, job_id)
+def create_render_job(
+    session: Session, jobs: JobRegistry, queue: RenderQueue | None, clip_id: str,
+    preset_key: str | None = None, filename: str | None = None, *,
+    quality: str | None = "full", variants: list[str] | None = None,
+) -> dict:
+    resolved_quality = validate_quality(quality)
+    targets = _prepare_targets(session, clip_id, preset_key, filename, variants)
+    ensure_render_space([clip.duration for clip, _p, _n in targets])
+    if len(targets) == 1:
+        clip, resolved_preset, resolved_name = targets[0]
+        job_id = _insert_job(session, jobs, queue, clip, resolved_preset, resolved_name, None, quality=resolved_quality)
+        return _job_detail(session, queue, job_id)
+    batch_id = uuid.uuid4().hex
+    job_ids = [
+        _insert_job(session, jobs, queue, clip, resolved_preset, resolved_name, batch_id, quality=resolved_quality)
+        for clip, resolved_preset, resolved_name in targets
+    ]
+    details = [_job_detail(session, queue, job_id) for job_id in job_ids]
+    return {"batch_id": batch_id, "id": details[0]["id"], "jobs": details}
 
 
 def create_preview_job(session: Session, jobs: JobRegistry, queue: RenderQueue | None, clip_id: str, preset_key: str | None = None) -> dict:
@@ -225,20 +329,24 @@ def create_batch(session: Session, jobs: JobRegistry, queue: RenderQueue | None,
     if len(items) > settings.render_max_batch:
         raise ValidationAppError("BATCH_TOO_LARGE", f"Maksimal {settings.render_max_batch} clip per batch render.")
     # Validasi seluruh item dulu agar batch tidak tersimpan setengah jalan.
-    prepared: list[tuple[Clip, str, str]] = []
+    prepared: list[tuple[Clip, str, str, str]] = []
     seen_clips: set[str] = set()
     for item in items:
-        clip, preset_key, filename = _prepare_item(session, str(item.get("clip_id") or ""), item.get("preset"), item.get("filename"))
-        if clip.id in seen_clips:
-            raise ValidationAppError("DUPLICATE_CLIP_IN_BATCH", f"Clip \"{clip.title}\" muncul lebih dari sekali dalam batch.")
-        seen_clips.add(clip.id)
-        prepared.append((clip, preset_key, filename))
-    ensure_render_space([clip.duration for clip, _preset, _name in prepared])
+        quality = validate_quality(item.get("quality"))
+        targets = _prepare_targets(
+            session, str(item.get("clip_id") or ""), item.get("preset"), item.get("filename"), item.get("variants"),
+        )
+        if targets[0][0].id in seen_clips:
+            raise ValidationAppError("DUPLICATE_CLIP_IN_BATCH", f"Clip \"{targets[0][0].title}\" muncul lebih dari sekali dalam batch.")
+        seen_clips.add(targets[0][0].id)
+        for clip, preset_key, filename in targets:
+            prepared.append((clip, preset_key, filename, quality))
+    ensure_render_space([clip.duration for clip, _preset, _name, _q in prepared])
 
     batch_id = uuid.uuid4().hex
     job_ids: list[str] = []
-    for clip, preset_key, filename in prepared:
-        job_ids.append(_insert_job(session, jobs, queue, clip, preset_key, filename, batch_id))
+    for clip, preset_key, filename, quality in prepared:
+        job_ids.append(_insert_job(session, jobs, queue, clip, preset_key, filename, batch_id, quality=quality))
     return {"batch_id": batch_id, "jobs": [_job_detail(session, queue, job_id) for job_id in job_ids]}
 
 
@@ -291,6 +399,13 @@ def delete_render_output(session: Session, output_id: str) -> None:
             path.unlink()
     except (OSError, AppError):
         logger.warning("File output tidak dapat dihapus: %s", output.file_path)
+    if output.cover_path:
+        try:
+            cover = validate_managed_path(output.cover_path, must_exist=False)
+            if cover.is_file() and cover.resolve().is_relative_to(output_root):
+                cover.unlink()
+        except (OSError, AppError):
+            logger.warning("File cover tidak dapat dihapus: %s", output.cover_path)
     session.delete(output)
     session.commit()
 

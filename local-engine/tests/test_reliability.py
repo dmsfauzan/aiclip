@@ -104,7 +104,7 @@ def test_alembic_fresh_db_creates_all_tables(tmp_path, monkeypatch):
     finally:
         connection.close()
     assert {"projects", "source_videos", "transcripts", "transcript_segments", "clip_candidates", "clips", "clip_captions", "render_jobs", "render_outputs", "ai_settings", "local_preferences", "alembic_version"} <= tables
-    assert versions == ["0003_phase8_pro_editor"]
+    assert versions == ["0004_phase9_creator_polish"]
     assert "fill_mode" in clip_columns and "crop_data" in clip_columns
     db_module.dispose_db()
     get_settings.cache_clear()
@@ -145,7 +145,7 @@ def test_alembic_stamps_legacy_db_and_adds_fill_mode(tmp_path, monkeypatch):
         project_names = [row[0] for row in connection.execute("SELECT name FROM projects")]
     finally:
         connection.close()
-    assert versions == ["0003_phase8_pro_editor"]
+    assert versions == ["0004_phase9_creator_polish"]
     assert "fill_mode" in clip_columns
     assert project_names == ["Legacy"]  # data lama tidak hilang
     db_module.dispose_db()
@@ -274,7 +274,7 @@ def test_backup_and_restore_roundtrip(client, auth_headers):
     with zipfile.ZipFile(archive) as zf:
         assert {"aiclip.db", "manifest.json"} <= set(zf.namelist())
         manifest = json.loads(zf.read("manifest.json"))
-        assert manifest["counts"]["projects"] == 1 and manifest["schema_revision"] == "0003_phase8_pro_editor"
+        assert manifest["counts"]["projects"] == 1 and manifest["schema_revision"] == "0004_phase9_creator_polish"
 
     second = client.post("/api/projects", json={"name": "Setelah Backup"}, headers=auth_headers).json()
     assert {first["id"], second["id"]} <= set(_zip_project_ids(settings.db_path))

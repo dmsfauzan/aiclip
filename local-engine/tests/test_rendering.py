@@ -159,7 +159,7 @@ def test_build_command_with_audio(tmp_path):
     assert args[args.index("-t") + 2] == "-i" and args[args.index("-i") + 1] == str(tmp_path / "src.mp4")
     graph = args[args.index("-filter_complex") + 1]
     assert graph.startswith("[0:v]crop=608:1080:x='if(lt(t,2),(100+(50)*(t-0)/2),150)':y='0'")
-    assert "scale=1080:1920:flags=lanczos,setsar=1,subtitles=captions.ass[v]" in graph
+    assert "scale=1080:1920:flags=lanczos,setsar=1[vbase];[vbase]subtitles=captions.ass[v]" in graph
     assert "[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a]" in graph
     assert args[args.index("-c:v") + 1] == "libx264"
     assert args[args.index("-preset") + 1] == "veryfast"

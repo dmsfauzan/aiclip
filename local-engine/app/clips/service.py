@@ -231,6 +231,33 @@ def update_clip(session: Session, clip_id: str, payload: ClipUpdate) -> dict:
     if provided.get("fill_mode") is not None:
         clip.fill_mode = provided["fill_mode"]
 
+    # ---- audio profile, headline, watermark, progress bar (PHASE 9)
+    if payload.audio_profile is not None:
+        audio = payload.audio_profile.model_dump()
+        if audio.get("music_id"):
+            from app.storage.models import MusicTrack
+
+            if session.get(MusicTrack, audio["music_id"]) is None:
+                raise ValidationAppError("MUSIC_NOT_FOUND", "Musik yang dipilih tidak ditemukan di library.")
+        clip.audio_profile = audio
+    if payload.headline is not None:
+        headline = payload.headline.model_dump()
+        if headline.get("enabled") and not headline.get("text"):
+            raise ValidationAppError("HEADLINE_TEXT_REQUIRED", "Teks headline wajib diisi bila headline diaktifkan.")
+        clip.headline = headline
+    if payload.watermark is not None:
+        watermark = payload.watermark.model_dump()
+        if watermark.get("enabled"):
+            if not watermark.get("asset_id"):
+                raise ValidationAppError("WATERMARK_ASSET_REQUIRED", "Pilih aset logo terlebih dahulu untuk watermark.")
+            from app.storage.models import BrandAsset
+
+            if session.get(BrandAsset, watermark["asset_id"]) is None:
+                raise ValidationAppError("ASSET_NOT_FOUND", "Aset watermark tidak ditemukan.")
+        clip.watermark = watermark
+    if payload.progress_bar is not None:
+        clip.progress_bar = payload.progress_bar.model_dump()
+
     # ---- caption mode & template (PHASE 8)
     if provided.get("caption_mode") is not None:
         clip.caption_mode = provided["caption_mode"]

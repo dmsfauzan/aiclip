@@ -156,7 +156,7 @@ class LocalOnlyMiddleware(BaseHTTPMiddleware):
                 # Elemen <img>/<video> tidak dapat mengirim header: izinkan token
                 # lewat query string khusus endpoint media baca-saja.
                 media_read = request.method == "GET" and re.fullmatch(
-                    r"/api/(?:videos|render/outputs)/[a-fA-F0-9]{32}/(thumbnail|file|download)", path
+                    r"/api/(?:videos|render/outputs|music|assets)/[a-fA-F0-9]{32}/(thumbnail|file|download|cover)", path
                 )
                 if not (media_read and token_matches(request.query_params.get("token"), expected)):
                     return forbidden("INVALID_TOKEN", "Session token tidak valid atau tidak disertakan.")

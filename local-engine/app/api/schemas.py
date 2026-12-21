@@ -62,12 +62,16 @@ class DetectClipsRequest(BaseModel):
 class RenderClipRequest(BaseModel):
     preset: str | None = Field(default=None, max_length=32)
     filename: str | None = Field(default=None, max_length=200)
+    quality: str | None = Field(default="full", max_length=16)
+    variants: list[str] | None = Field(default=None, max_length=8)
 
 
 class RenderBatchItem(BaseModel):
     clip_id: str = Field(min_length=1, max_length=64)
     preset: str | None = Field(default=None, max_length=32)
     filename: str | None = Field(default=None, max_length=200)
+    quality: str | None = Field(default="full", max_length=16)
+    variants: list[str] | None = Field(default=None, max_length=8)
 
 
 class RenderBatchRequest(BaseModel):

@@ -10,7 +10,13 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from app.clips.schemas import DEFAULT_CAPTION_STYLE
+from app.clips.schemas import (
+    DEFAULT_AUDIO_PROFILE,
+    DEFAULT_CAPTION_STYLE,
+    DEFAULT_HEADLINE,
+    DEFAULT_PROGRESS_BAR,
+    DEFAULT_WATERMARK,
+)
 from app.core.config import get_settings
 from app.core.errors import AppError, ValidationAppError
 from app.core.jobs import JobRegistry
@@ -22,7 +28,7 @@ from app.rendering.crop_expr import build_axis_expression, prepare_crop_keys
 from app.rendering.presets import PRESETS
 from app.smart_crop.geometry import center_plan
 from app.storage.db import session_scope
-from app.storage.models import Clip, RenderJob, RenderOutput, SourceVideo, utcnow
+from app.storage.models import BrandAsset, Clip, MusicTrack, RenderJob, RenderOutput, SourceVideo, utcnow
 
 logger = get_logger(__name__)
 
@@ -74,9 +80,9 @@ def _snapshot(render_job_id: str) -> dict:
         crop_data = clip.crop_data if isinstance(clip.crop_data, dict) else None
         use_face_plan = bool(
             clip.crop_mode == "face" and crop_data and crop_data.get("mode") == "face"
-            and crop_data.get("aspect_ratio") == clip.aspect_ratio and crop_data.get("keyframes")
+            and crop_data.get("aspect_ratio") == preset.aspect_ratio and crop_data.get("keyframes")
         )
-        plan = crop_data if use_face_plan else center_plan(clip.aspect_ratio, src_w, src_h)
+        plan = crop_data if use_face_plan else center_plan(preset.aspect_ratio, src_w, src_h)
         crop_w, crop_h = int(plan["crop_width"]), int(plan["crop_height"])
         plan_w = int(plan.get("source_width") or src_w)
         plan_h = int(plan.get("source_height") or src_h)
@@ -98,32 +104,95 @@ def _snapshot(render_job_id: str) -> dict:
         start_time = float(clip.start_time)
         has_audio = bool(video.has_audio)
         fill_mode = getattr(clip, "fill_mode", "crop") or "crop"
+        audio_profile = dict(getattr(clip, "audio_profile", None) or {})
+        headline = dict(getattr(clip, "headline", None) or {})
+        watermark = dict(getattr(clip, "watermark", None) or {})
+        progress_bar = dict(getattr(clip, "progress_bar", None) or {})
         output_filename = job.output_filename
         preview_only = bool(getattr(job, "preview_only", False))
+        quality = getattr(job, "quality", "full") or "full"
+
+        music_path: str | None = None
+        if audio_profile.get("music_id"):
+            track = session.get(MusicTrack, audio_profile["music_id"])
+            if track is None:
+                raise AppError("AUDIO_ASSET_MISSING", "Musik yang dipilih untuk clip ini sudah tidak ada di library.", 422)
+            music_path = str(validate_managed_path(track.stored_path, must_exist=True))
+
+        watermark_path: str | None = None
+        if watermark.get("enabled"):
+            asset = session.get(BrandAsset, watermark.get("asset_id") or "")
+            if asset is None:
+                raise AppError("ASSET_NOT_FOUND", "Aset watermark untuk clip ini tidak ditemukan.", 422)
+            watermark_path = str(validate_managed_path(asset.stored_path, must_exist=True))
+
+    from app.rendering.presets import Preset
 
     effective_preset = preset
     crf, x264_preset = int(settings.render_crf), settings.render_x264_preset
     if preview_only:
         preview_dims = {"9:16": (270, 480), "1:1": (480, 480), "16:9": (854, 480)}.get(preset.aspect_ratio, (270, 480))
-        from app.rendering.presets import Preset
-
         effective_preset = Preset(key=f"preview_{preset.key}", label="Draft Preview", width=preview_dims[0], height=preview_dims[1], aspect_ratio=preset.aspect_ratio)
         duration = max(0.5, min(duration, float(settings.render_preview_seconds)))
         crf, x264_preset = 30, "ultrafast"
         output_filename = f"preview-{output_filename}"
+    elif quality == "720p":
+        dims_720 = {"9:16": (720, 1280), "1:1": (720, 720), "16:9": (1280, 720)}.get(preset.aspect_ratio)
+        if dims_720:
+            effective_preset = Preset(key=preset.key, label=preset.label, width=dims_720[0], height=dims_720[1], aspect_ratio=preset.aspect_ratio)
+
+    # Skala font/outline subtitle & headline mengikuti lebar efektif agar proporsi sama saat 720p/preview.
+    width_scale = effective_preset.width / float(preset.width) if preset.width else 1.0
+
+    def scaled_style(data: dict) -> dict:
+        result = dict(data)
+        if "font_size" in result:
+            result["font_size"] = max(12, int(round(float(result["font_size"]) * width_scale)))
+        if "outline_width" in result:
+            result["outline_width"] = max(1, int(round(float(result["outline_width"]) * width_scale))) if float(result.get("outline_width") or 0) > 0 else 0
+        return result
+
+    style = scaled_style(style)
+    headline_style = scaled_style({**DEFAULT_HEADLINE, **headline}) if headline else None
+
+    wm_values: dict = {}
+    if watermark_path is not None:
+        watermark = {**DEFAULT_WATERMARK, **watermark}
+        margin_px = max(1, int(round(effective_preset.width * float(watermark["margin_percent"]) / 100.0)))
+        wm_width = max(8, int(round(effective_preset.width * float(watermark["width_percent"]) / 100.0)))
+        position = watermark.get("position", "bottom-right")
+        x_expr_wm = f"{margin_px}" if position.endswith("left") else f"W-w-{margin_px}"
+        y_expr_wm = f"{margin_px}" if position.startswith("top") else f"H-h-{margin_px}"
+        wm_values = {
+            "watermark_path": Path(watermark_path), "watermark_opacity": float(watermark["opacity"]),
+            "watermark_width_px": wm_width, "watermark_x": x_expr_wm, "watermark_y": y_expr_wm,
+        }
+
+    bar_values: dict = {}
+    if progress_bar.get("enabled"):
+        bar_values = {"progress_bar": {**DEFAULT_PROGRESS_BAR, **progress_bar}}
 
     workdir = settings.data_path / "work" / "render" / render_job_id
     if workdir.exists():
         shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True, exist_ok=True)
     ass_filename = "captions.ass"
-    (workdir / ass_filename).write_text(build_ass(captions, style, effective_preset.width, effective_preset.height, caption_mode=caption_mode), encoding="utf-8")
+    (workdir / ass_filename).write_text(
+        build_ass(captions, style, effective_preset.width, effective_preset.height, caption_mode=caption_mode, headline=headline_style, duration=duration),
+        encoding="utf-8",
+    )
 
+    merged_audio = {**DEFAULT_AUDIO_PROFILE, **audio_profile} if audio_profile else dict(DEFAULT_AUDIO_PROFILE)
     spec = RenderSpec(
         source_path=Path(source_path), workdir=workdir, output_temp=workdir / "render.mp4", ass_filename=ass_filename,
         start_time=start_time, duration=duration, preset=effective_preset, crop_w=crop_w, crop_h=crop_h,
         crop_x_expr=x_expr, crop_y_expr=y_expr, has_audio=has_audio, fill_mode=fill_mode if fill_mode in {"crop", "blur"} else "crop",
         crf=crf, x264_preset=x264_preset, audio_bitrate=settings.render_audio_bitrate,
+        music_path=Path(music_path) if music_path else None, music_volume_db=float(merged_audio.get("music_volume_db", -18.0)),
+        music_ducking=bool(merged_audio.get("music_ducking", True)), music_loop=bool(merged_audio.get("music_loop", True)),
+        normalize_loudness=bool(merged_audio.get("normalize", False)), target_lufs=float(merged_audio.get("target_lufs", -14.0)),
+        fade_in=float(merged_audio.get("fade_in", 0.0) or 0.0), fade_out=float(merged_audio.get("fade_out", 0.0) or 0.0),
+        **wm_values, **bar_values,
     )
     return {"spec": spec, "workdir": workdir, "duration": duration, "output_filename": output_filename, "preset": effective_preset, "preview": preview_only}
 
@@ -275,6 +344,23 @@ def _render_sync(render_job_id: str, jobs: JobRegistry, snapshot: dict) -> None:
     validate_managed_path(final_path, must_exist=True)
     completed_message = "Preview selesai" if snapshot.get("preview") else "Render selesai"
 
+    # PHASE 9: cover JPG otomatis untuk render final (bukan draft preview)
+    cover_path: str | None = None
+    if not snapshot.get("preview"):
+        cover_target = final_path.with_name(f"{final_path.stem}-cover.jpg")
+        seek = min(1.0, max(0.0, duration * 0.2))
+        try:
+            cover_result = subprocess.run(
+                [ffmpeg, "-y", "-loglevel", "error", "-ss", f"{seek:.3f}", "-i", str(final_path), "-frames:v", "1", "-q:v", "2", str(cover_target)],
+                capture_output=True, timeout=60, shell=False,
+            )
+            if cover_result.returncode == 0 and cover_target.is_file() and cover_target.stat().st_size > 0:
+                cover_path = str(validate_managed_path(cover_target, must_exist=True))
+            else:
+                logger.warning("Gagal membuat cover untuk %s: %s", final_path.name, cover_result.stderr[-200:])
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning("Gagal membuat cover untuk %s: %s", final_path.name, exc)
+
     with session_scope() as session:
         row = session.get(RenderJob, render_job_id)
         if row is None:
@@ -282,7 +368,7 @@ def _render_sync(render_job_id: str, jobs: JobRegistry, snapshot: dict) -> None:
             raise AppError("RENDER_JOB_NOT_FOUND", "Job render tidak ditemukan.", 404)
         output = RenderOutput(
             render_job_id=render_job_id, file_path=str(final_path), file_size_bytes=final_path.stat().st_size,
-            width=info["width"], height=info["height"], duration_seconds=round(info["duration"], 3),
+            width=info["width"], height=info["height"], duration_seconds=round(info["duration"], 3), cover_path=cover_path,
         )
         session.add(output)
         session.flush()
@@ -298,7 +384,7 @@ def _render_sync(render_job_id: str, jobs: JobRegistry, snapshot: dict) -> None:
             "output": {
                 "id": output.id, "file_path": output.file_path, "filename": final_path.name,
                 "width": output.width, "height": output.height, "duration_seconds": output.duration_seconds,
-                "file_size_bytes": output.file_size_bytes,
+                "file_size_bytes": output.file_size_bytes, "cover_path": output.cover_path,
             },
             "render_speed": render_speed,
             "preview": bool(snapshot.get("preview")),

@@ -30,6 +30,7 @@ export default function ApplicationSettingsPage() {
   const [defaultAspect, setDefaultAspect] = useState("9:16");
   const [whisperModel, setWhisperModel] = useState("small");
   const [targetDuration, setTargetDuration] = useState("30-60");
+  const [namingPattern, setNamingPattern] = useState("{title}-{preset}");
   const [prefMessage, setPrefMessage] = useState("");
   const [prefBusy, setPrefBusy] = useState(false);
 
@@ -69,6 +70,7 @@ export default function ApplicationSettingsPage() {
       if (typeof items.default_aspect === "string") setDefaultAspect(items.default_aspect);
       if (typeof items.whisper_model === "string") setWhisperModel(items.whisper_model);
       if (typeof items.target_duration === "string") setTargetDuration(items.target_duration);
+      if (typeof items.render_naming_pattern === "string") setNamingPattern(items.render_naming_pattern);
     }).catch(() => undefined);
     loadStorage();
     if (typeof Notification !== "undefined") setPermission(Notification.permission);
@@ -91,6 +93,7 @@ export default function ApplicationSettingsPage() {
       await savePref("default_aspect", defaultAspect);
       await savePref("whisper_model", whisperModel);
       await savePref("target_duration", targetDuration);
+      await savePref("render_naming_pattern", namingPattern.trim() || "{title}-{preset}");
       setPrefMessage("Preferensi aplikasi tersimpan di database lokal.");
     } catch (e) { setError(msg(e, "Gagal menyimpan preferensi.")); }
     finally { setPrefBusy(false); }
@@ -236,7 +239,15 @@ export default function ApplicationSettingsPage() {
                   <option value="60-90">60–90 detik</option>
                 </select>
               </div>
-              <div className="border-t border-border pt-4">
+              <div className="sm:col-span-2">
+                <label className="mb-2 block text-sm font-medium" htmlFor="namingPattern">Pola nama file render default</label>
+                <div className="flex flex-wrap gap-2">
+                  <input id="namingPattern" value={namingPattern} onChange={(e) => setNamingPattern(e.target.value)} maxLength={120} className="input min-w-[220px] flex-1" placeholder="{title}-{preset}" />
+                  <Button type="button" variant="outline" onClick={() => setNamingPattern("{title}-{preset}")}>Reset default</Button>
+                </div>
+                <p className="mt-1.5 text-xs text-muted-foreground">Token: <code>{"{title}"}</code>, <code>{"{preset}"}</code>, <code>{"{project}"}</code>, <code>{"{date}"}</code> (YYYYMMDD). Contoh: <code>{namingPattern.replace("{title}", "hook-sukses").replace("{preset}", "tiktok").replace("{project}", "project-saya").replace("{date}", "20261221")}.mp4</code>. Nama manual di modal render tetap menang.</p>
+              </div>
+              <div className="border-t border-border pt-4 sm:col-span-2">
                 <Button type="submit" disabled={prefBusy || !engine}><Save size={15} className="mr-2" />{prefBusy ? "Menyimpan..." : "Simpan Preferensi"}</Button>
                 {prefMessage && <p className="mt-3 text-xs text-muted-foreground">{prefMessage}</p>}
               </div>

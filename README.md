@@ -2,7 +2,7 @@
 
 Aplikasi **AI Video Clipper** yang berjalan sepenuhnya lokal di Windows: impor video panjang → transkripsi → deteksi klip dengan AI → edit → render video pendek (TikTok / Reels / Shorts / Square / Landscape). Tidak ada server cloud, tidak ada login, tidak ada data video yang dikirim keluar.
 
-> **Status: PHASE 1–8 selesai.** Alur lengkap: import video (upload / link) → metadata FFprobe, thumbnail, ekstraksi audio, preview → transkripsi lokal Faster-Whisper dengan **word timestamps** → deteksi kandidat klip kontekstual dengan AI (Ollama / 9Router, model dinamis + fallback + auto pipeline) → Clip Editor pro (timeline filmstrip + waveform, drag trim + snap, undo/redo, shortcut, caption word-highlight/karaoke, template, split/merge, import/export SRT/VTT, draft preview, Smart Crop OpenCV, blur background, safe area) → rendering FFmpeg (H.264/AAC MP4, subtitle terbakar, smart crop beranimasi, single & batch, progress, ETA/kecepatan, cancel) ke folder `output/`. Dilengkapi realtime WebSocket + notifikasi, Storage & Model Manager, backup/restore database, Alembic, rotasi token, CI + Playwright E2E. Lihat [docs/implementation-roadmap.md](docs/implementation-roadmap.md).
+> **Status: PHASE 1-9 selesai.** Alur lengkap: import video (upload / link) → metadata FFprobe, thumbnail, ekstraksi audio, preview → transkripsi lokal Faster-Whisper dengan **word timestamps** → deteksi kandidat klip kontekstual dengan AI (Ollama / 9Router, model dinamis + fallback + auto pipeline) → Clip Editor pro (timeline filmstrip + waveform, drag trim + snap, undo/redo, shortcut, caption word-highlight/karaoke, template, split/merge, import/export SRT/VTT, draft preview, Smart Crop OpenCV, blur background, safe area) → rendering FFmpeg (H.264/AAC MP4, subtitle terbakar, smart crop beranimasi, single & batch, progress, ETA/kecepatan, cancel) + Creator Polish (loudnorm, music+ducking, headline, watermark, progress bar, AI Copy, multi-variant, 720p, pola nama, cover) ke folder `output/`. Dilengkapi realtime WebSocket + notifikasi, Storage & Model Manager, backup/restore database, Alembic, rotasi token, CI + Playwright E2E. Lihat [docs/implementation-roadmap.md](docs/implementation-roadmap.md).
 
 ---
 
@@ -140,6 +140,30 @@ DELETE /api/transcripts/{transcript_id}
 GET    /api/jobs/{job_id}                    (status/progress transkripsi)
 POST   /api/jobs/{job_id}/cancel
 ```
+
+### Creator Polish (PHASE 9)
+
+- **Audio**: `clips.audio_profile` — `normalize` (loudnorm `I=-14 LUFS` target -24…-8, TP -1.5, LRA 11), `fade_in`/`fade_out` 0–10 dtk, `music_id`, `music_volume_db` -40…0, `music_ducking`, `music_loop`. Library musik lokal **hanya dari upload pengguna** (`music_tracks`, `GET/POST /api/music`, `DELETE /api/music/{id}`, `GET /api/music/{id}/file`; ekstensi `.mp3/.wav/.m4a/.aac/.ogg/.flac`, maks 50 MB, validasi audio via FFprobe). Rendering: `-stream_loop -1` + `atrim` + `volume` → `sidechaincompress` (ducking) + `amix`; video tanpa audio + musik tetap mendapat track audio. Musik terhapus saat render → `AUDIO_ASSET_MISSING` (422). Panel **Audio** di Clip Editor (pilih/upload/hapus musik, volume, ducking, loop, fade, loudness) + preview `<audio>` tersinkron (ducking hanya saat render).
+- **Overlay**: `clips.headline` (teks hook terpisah dari subtitle, font/ukuran/bold/uppercase/warna/outline/background/opacity/posisi/margin; dirender sebagai Style ASS `Headline` + satu Dialogue durasi penuh), `clips.watermark` + `brand_assets` (`GET/POST /api/assets`, `DELETE /api/assets/{id}`, `GET /api/assets/{id}/file`; PNG/JPG/WebP maks 5 MB, dimensi via OpenCV; overlay 4 sudut, opacity, lebar 5–40%, margin 1–15%), `clips.progress_bar` (warna, tinggi 4–40px, atas/bawah; FFmpeg `color` source + `overlay x='-W+W*t/dur'` karena `drawbox` tidak menerima `t` di ekspresi lebar). Semua tampil langsung di preview editor.
+- **Multi-variant, kualitas, pola nama**: `POST /api/clips/{id}/render` dan item batch menerima `variants: ["tiktok","square","landscape"]` (satu job per preset, `batch_id` sama, nama `…-{preset}.mp4`) dan `quality: "full" | "720p"` (720p: 720×1280 / 720×720 / 1280×720; font & outline subtitle/headline diskalakan proporsional; varian memakai center crop kecuali `crop_data` cocok rasionya). Preferensi `render_naming_pattern` (default `{title}-{preset}`; token `{title}`, `{preset}`, `{project}`, `{date}`; validasi 422 `INVALID_NAMING_PATTERN`) dipakai saat nama file kosong; nama manual tetap menang. UI: field pola di Application Settings, modal Render (kualitas + checkbox varian), badge di Render Queue.
+- **AI Copy**: `POST /api/clips/{id}/ai-copy {platform?, language?}` (`tiktok|reels|shorts|general`, `auto|id|en`; `auto` mengikuti bahasa transkrip) memakai provider aktif + fallback, `json_mode`, repair 1× bila JSON invalid; hasil divalidasi (judul ≤80 char, hook ≤140, deskripsi ≤500, hashtag tanpa `#` ≤30 char maks 10, CTA) dan disimpan di `clips.ai_copy`; error `AI_COPY_INVALID` (422), `AI_COPY_UNAVAILABLE` (503). Tab **AI Copy** di Clip Editor: generate, salin per item/semua hashtag, **Pakai sebagai judul**.
+- **Cover output**: setiap render final (bukan draft preview) otomatis mengekstrak frame `t = min(1 dtk, 20% durasi)` ke `output/{nama}-cover.jpg` (`render_outputs.cover_path`); `GET /api/render/outputs/{id}/cover`; tombol **Unduh Cover** di Render Queue; file cover ikut terhapus saat output dihapus.
+- **Editor polish**: Tab **Style** — tombol **Simpan template** (jadi template custom via `POST /api/caption-templates`) + hapus template custom; timeline **zoom 1×–6×** (scroll horizontal); **drag/resize blok caption** di timeline (geser/re-size, clamp ke tetangga & durasi, snap, undo); **auto-save draft** ke `localStorage["clipforge:draft:{clipId}"]` (debounce 800 ms) dengan tawaran **Pulihkan draft / Buang** saat clip dibuka kembali, dihapus setelah simpan sukses.
+
+Endpoint baru PHASE 9:
+
+```http
+GET/POST /api/music · DELETE /api/music/{id} · GET /api/music/{id}/file
+GET/POST /api/assets · DELETE /api/assets/{id} · GET /api/assets/{id}/file
+POST     /api/clips/{clip_id}/ai-copy
+POST     /api/clips/{clip_id}/render            { preset?, filename?, quality?, variants? }
+POST     /api/render/batch                      item: { clip_id, preset?, filename?, quality?, variants? }
+GET      /api/render/outputs/{output_id}/cover
+PATCH    /api/clips/{clip_id}                   + audio_profile, headline, watermark, progress_bar
+PUT      /api/settings/preferences              key render_naming_pattern
+```
+
+Migrasi: `0004_phase9_creator_polish` (kolom `clips.ai_copy/audio_profile/headline/watermark/progress_bar`, `render_jobs.quality`, `render_outputs.cover_path`, tabel `music_tracks`, `brand_assets`).
 
 ### Pro Editor & Smart Captions (PHASE 8)
 
@@ -434,7 +458,7 @@ powershell -ExecutionPolicy Bypass -File scripts\test.ps1
 Atau terpisah:
 
 ```powershell
-cd local-engine; .\.venv\Scripts\python.exe -m pytest tests -q     # 149 test (termasuk render FFmpeg nyata)
+cd local-engine; .\.venv\Scripts\python.exe -m pytest tests -q     # 184 test (termasuk audio/overlay/AI Copy/cover + render FFmpeg nyata)
 cd apps\web; npm run typecheck; npm run build
 ```
 

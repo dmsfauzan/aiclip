@@ -145,7 +145,7 @@ export default function RenderQueuePage() {
     await run(`cancel-${job.id}`, async () => { await cancelRenderJob(job.id); setNotice("Job dibatalkan."); await load(true); }, "Gagal membatalkan job.");
   }
   async function onRetry(job: RenderJobInfo) {
-    await run(`retry-${job.id}`, async () => { const created = await renderClip(job.clip_id, { preset: job.preset, filename: job.output_filename }); setNotice(`Render ulang diantrekan: ${created.output_filename}`); await load(true); }, "Gagal membuat render ulang.");
+    await run(`retry-${job.id}`, async () => { const created = await renderClip(job.clip_id, { preset: job.preset, filename: job.output_filename, quality: job.quality || "full" }); setNotice(`Render ulang diantrekan: ${created.output_filename}`); await load(true); }, "Gagal membuat render ulang.");
   }
   async function onDeleteJob(job: RenderJobInfo) {
     if (!window.confirm("Hapus riwayat job ini? File output (jika ada) tetap disimpan di folder output.")) return;
@@ -214,6 +214,9 @@ export default function RenderQueuePage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge tone={STATUS_TONE[job.status] ?? "neutral"}>{STATUS_LABEL[job.status] ?? job.status}</Badge>
                       {job.preview_only && <Badge tone="accent">Draft Preview · 480p</Badge>}
+                      {!job.preview_only && job.quality === "720p" && <Badge>720p</Badge>}
+                      {job.preset !== "tiktok" && job.preset !== "square" && job.preset !== "landscape" && <Badge tone="warning">Varian {job.preset}</Badge>}
+                      {!job.preview_only && job.batch_id && <Badge tone="accent">{presetLabel(job.preset)}</Badge>}
                       <h3 className="font-semibold">{job.clip_title || "Clip"}</h3>
                       {job.project_name && <span className="text-xs text-muted-foreground">· {job.project_name}</span>}
                       {job.batch_id && <Badge>batch</Badge>}
@@ -227,6 +230,7 @@ export default function RenderQueuePage() {
                       <>
                         <Button onClick={() => setPreview(job)}><Play size={14} className="mr-2" />Putar</Button>
                         <a href={renderOutputUrl(job.output.id, "download")} className="inline-flex items-center rounded-lg border border-border bg-card px-3.5 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"><Download size={14} className="mr-2" />Unduh</a>
+                        {job.output.cover_path && <a href={`${renderOutputUrl(job.output.id, "cover")}&download=1`} download={`${job.output_filename.replace(/\.mp4$/i, "")}-cover.jpg`} className="inline-flex items-center rounded-lg border border-border bg-card px-3.5 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"><Download size={14} className="mr-2" />Unduh Cover</a>}
                       </>
                     )}
                     {!active && <Button variant="outline" onClick={() => onRetry(job)} disabled={busy === `retry-${job.id}`}>{busy === `retry-${job.id}` ? <Loader2 size={14} className="mr-2 animate-spin" /> : <RotateCcw size={14} className="mr-2" />}Render Ulang</Button>}

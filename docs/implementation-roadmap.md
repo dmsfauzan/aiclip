@@ -4,7 +4,7 @@ Prinsip: satu phase harus **berjalan dan teruji** sebelum lanjut. Setiap phase m
 
 Legenda: `[x]` selesai · `[ ]` belum.
 
-Status saat ini: **PHASE 1–8 selesai** — alur lengkap MVP lokal + reliability/QA + Pro Editor & Smart Captions. Berikutnya: backlog lanjutan di bawah.
+Status saat ini: **PHASE 1-9 selesai** - alur lengkap MVP lokal + reliability/QA + Pro Editor & Smart Captions + Creator Polish. Berikutnya: backlog lanjutan di bawah.
 
 ---
 
@@ -242,11 +242,22 @@ Status saat ini: **PHASE 1–8 selesai** — alur lengkap MVP lokal + reliabilit
 ## Backlog Teknis (setelah Phase 7)
 
 - **PHASE 8 — Pro Editor & Smart Captions `[x]`**: word-level timestamps + template highlight/karaoke, timeline waveform + filmstrip + drag trim + snap, split/merge caption, undo/redo, shortcut, export/impor SRT/VTT, draft render 480p + TTL, ETA/kecepatan render, model provider dinamis, fallback provider, auto pipeline transkripsi → deteksi → top clips. Test: 21 test Phase 8 (total 170 pytest) + 6 E2E Playwright.
-- **Backlog berikutnya**: GPU encoding (NVENC/QSV/AMF), packaging desktop (Tauri/Electron), speaker diarization, terjemahan subtitle, B-roll/logo/headline overlay, pola nama batch lanjutan.
+- **PHASE 9 - Creator Polish `[x]`**: audio polish, overlay headline/watermark/progress bar, multi-variant+720p+pola nama, AI Copy, cover JPG, template manager, zoom timeline, drag caption, auto-save draft. Test: 14 test Phase 9 (total 184 pytest) + 6 E2E.
+- **Backlog berikutnya**: GPU encoding (NVENC/QSV/AMF), packaging desktop (Tauri/Electron), speaker diarization, terjemahan subtitle, B-roll, project bundle export/import.
 - Auto-reframe multi-wajah + subject tracking; preset encoding GPU (NVENC/QSV) opsional.
 - Normalisasi loudness, background music + ducking, B-roll/logo/headline overlay.
 - Packaging desktop (Tauri/Electron/MSI) + tray + auto-start engine.
 - Project bundle export/import, speaker diarization, terjemahan subtitle.
+
+## PHASE 9 - Creator Polish `[x]`
+
+- Audio: loudnorm -14 LUFS, fade in/out, background music library lokal (upload pengguna) + ducking + loop, validasi `AUDIO_ASSET_MISSING`.
+- Overlay: hook headline (ASS terpisah), watermark logo (4 sudut, opacity, lebar %) + brand asset library, progress bar beranimasi.
+- Render: multi-variant rasio dalam satu batch, kualitas 720p dengan skala subtitle proporsional, pola nama file (`render_naming_pattern`).
+- AI Copy: judul/hook/deskripsi/hashtag/CTA per platform, default bahasa transkrip, fallback provider, repair JSON, simpan di `clips.ai_copy`.
+- Cover JPG otomatis per render final + endpoint unduh, ikut terhapus bersama output.
+- Editor: template manager (simpan/hapus custom), timeline zoom 1×–6×, drag/resize blok caption (undo), auto-save draft lokal + pulihkan.
+- Migrasi `0004_phase9_creator_polish`. Test: 14 test Phase 9 (total 184 pytest) + 6 E2E Playwright (termasuk cek tab Audio/Overlay/AI Copy).
 
 ## Definition of Done (setiap phase)
 

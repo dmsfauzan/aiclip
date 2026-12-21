@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from app.api import ai, auto_pipeline, clip_detection, clips, health, jobs, projects, reliability, rendering, timeline, transcription, videos
+from app.api import ai, auto_pipeline, clip_detection, clips, health, jobs, media_library, projects, reliability, rendering, timeline, transcription, videos
 from app.api import settings as settings_api
 from app.core.config import APP_VERSION, Settings, get_settings
 from app.core.errors import AppError
@@ -159,6 +159,7 @@ def create_app(settings: Settings | None = None, *, init_database: bool = True) 
     app.include_router(timeline.router, prefix="/api")
     app.include_router(ai.router, prefix="/api")
     app.include_router(auto_pipeline.router, prefix="/api")
+    app.include_router(media_library.router, prefix="/api")
     return app
 
 

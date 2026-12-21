@@ -55,20 +55,21 @@ export const deleteClip = async (clipId: string) => { const response = await fet
 
 // ---------------------------------------------------------------- rendering (PHASE 6)
 export type RenderPreset = { key: string; label: string; width: number; height: number; aspect_ratio: string };
-export type RenderOutputInfo = { id: string; render_job_id: string; file_path: string; file_size_bytes: number | null; width: number | null; height: number | null; duration_seconds: number | null; created_at: string | null };
+export type RenderOutputInfo = { id: string; render_job_id: string; file_path: string; file_size_bytes: number | null; width: number | null; height: number | null; duration_seconds: number | null; cover_path?: string | null; created_at: string | null };
 export type RenderJobInfo = {
   id: string; clip_id: string; clip_title: string | null; project_id: string | null; project_name: string | null;
   status: "pending" | "processing" | "completed" | "failed" | "cancelled"; progress: number; preset: string; output_filename: string;
   batch_id: string | null; message: string | null; error_code: string | null; error_message: string | null;
   created_at: string | null; started_at: string | null; finished_at: string | null; queue_position: number | null;
   render_speed?: number | null; estimated_seconds?: number | null; estimated_output_bytes?: number | null;
-  preview_only?: boolean; preview_expires_at?: string | null;
+  preview_only?: boolean; preview_expires_at?: string | null; quality?: "full" | "720p";
   output: RenderOutputInfo | null;
 };
 export type RenderPresetsResponse = { presets: RenderPreset[]; encoding: { container: string; video_codec: string; crf: number; x264_preset: string; audio_codec: string; audio_bitrate: string; pix_fmt: string; faststart: boolean }; max_batch: number; timeout_seconds: number };
 export const getRenderPresets = () => engineFetch<RenderPresetsResponse>("/api/render/presets");
-export const renderClip = (clipId: string, data: { preset?: string; filename?: string }) => engineFetch<RenderJobInfo>(`/api/clips/${clipId}/render`, { method: "POST", body: JSON.stringify(data) });
-export const renderBatch = (items: Array<{ clip_id: string; preset?: string; filename?: string }>) => engineFetch<{ batch_id: string; jobs: RenderJobInfo[] }>("/api/render/batch", { method: "POST", body: JSON.stringify({ items }) });
+export type RenderRequest = { preset?: string; filename?: string; quality?: "full" | "720p"; variants?: string[] };
+export const renderClip = (clipId: string, data: RenderRequest) => engineFetch<RenderJobInfo & { jobs?: RenderJobInfo[] }>(`/api/clips/${clipId}/render`, { method: "POST", body: JSON.stringify(data) });
+export const renderBatch = (items: Array<RenderRequest & { clip_id: string }>) => engineFetch<{ batch_id: string; jobs: RenderJobInfo[] }>("/api/render/batch", { method: "POST", body: JSON.stringify({ items }) });
 export const getRenderJobs = (params: { status?: string; clip_id?: string; project_id?: string } = {}) => {
   const query = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => { if (value) query.set(key, value); });
@@ -85,7 +86,22 @@ export const deleteRenderOutput = async (outputId: string) => {
   const response = await fetch(`${ENGINE_URL}/api/render/outputs/${outputId}`, { method: "DELETE", headers: { "X-Engine-Token": engineToken } });
   if (!response.ok) { const body = await response.json().catch(() => null); throw new EngineError(body?.error?.message || "Gagal menghapus output render.", body?.error?.code); }
 };
-export const renderOutputUrl = (outputId: string, kind: "file" | "download" = "file") => `${ENGINE_URL}/api/render/outputs/${outputId}/${kind}?token=${encodeURIComponent(engineToken)}`;
+export const renderOutputUrl = (outputId: string, kind: "file" | "download" | "cover" = "file") => `${ENGINE_URL}/api/render/outputs/${outputId}/${kind}?token=${encodeURIComponent(engineToken)}`;
+export type MusicTrack = { id: string; title: string; original_filename: string; duration_seconds: number | null; file_size_bytes: number; created_at: string | null };
+export type BrandAsset = { id: string; name: string; original_filename: string; mime_type: string; width: number; height: number; file_size_bytes: number; created_at: string | null };
+export const getMusic = () => engineFetch<{ items: MusicTrack[] }>("/api/music");
+export const uploadMusic = async (file: File, title?: string) => uploadLibraryFile<MusicTrack>("/api/music", file, title);
+export const deleteMusic = (id: string) => engineDelete(`/api/music/${id}`, "Gagal menghapus musik.");
+export const getAssets = () => engineFetch<{ items: BrandAsset[] }>("/api/assets");
+export const uploadAsset = async (file: File, name?: string) => uploadLibraryFile<BrandAsset>("/api/assets", file, name);
+export const deleteAsset = (id: string) => engineDelete(`/api/assets/${id}`, "Gagal menghapus aset.");
+async function uploadLibraryFile<T>(path: string, file: File, label?: string): Promise<T> {
+  const form = new FormData(); form.append("file", file, file.name); if (label) form.append(path.includes("music") ? "title" : "name", label);
+  const response = await fetch(`${ENGINE_URL}${path}`, { method: "POST", headers: { "X-Engine-Token": engineToken }, body: form });
+  const body = await response.json().catch(() => null); if (!response.ok) throw new EngineError(body?.error?.message || "Upload gagal.", body?.error?.code); return body as T;
+}
+export type AICopy = { platform: string; language: string; provider: string; model: string; generated_at: string; result: { titles: string[]; hooks: string[]; description: string; hashtags: string[]; cta: string } };
+export const generateAICopy = (clipId: string, data: { platform?: string; language?: string } = {}) => engineFetch<AICopy>(`/api/clips/${clipId}/ai-copy`, { method: "POST", body: JSON.stringify(data) });
 
 // ---------------------------------------------------------------- PHASE 8: pro editor, smart captions, AI+
 export type CaptionWord = { start_time: number; end_time: number; word: string; highlight_group?: number };

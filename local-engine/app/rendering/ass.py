@@ -88,8 +88,29 @@ def _mode_dialogues(caption: dict, words: list[dict], mode: str, primary: str, h
     return events
 
 
-def build_ass(captions: list[dict], style: dict | None, width: int, height: int, caption_mode: str = "normal") -> str:
-    """Bangun isi file .ass. Waktu caption relatif terhadap awal klip; mode: normal/word_highlight/karaoke."""
+def _extra_style(name: str, data: dict, width: int, height: int, default_alignment: int = 2) -> str:
+    """Bangun baris Style ASS untuk headline/overlay teks dari dict gaya (font, warna, posisi)."""
+    font_family = str(data.get("font_family") or "Arial")
+    font_size = int(data.get("font_size") or 56)
+    bold = -1 if data.get("bold", True) else 0
+    primary = ass_colour(str(data.get("text_color") or "#FFFFFF"))
+    outline_colour = ass_colour(str(data.get("outline_color") or "#000000"))
+    background_opacity = float(data.get("background_opacity") or 0.0)
+    background_colour = ass_colour(str(data.get("background_color") or "#000000"), background_opacity)
+    outline_width = int(data.get("outline_width") or 0)
+    border_style = 3 if background_opacity > 0 else 1
+    outline_px = max(4, int(round(font_size * 0.12))) if border_style == 3 else outline_width
+    alignment = ALIGNMENT.get(str(data.get("position") or "top"), default_alignment)
+    margin_v = int(round(height * float(data.get("margin_v") or 8) / 100.0))
+    margin_lr = int(round(width * 0.05))
+    return (
+        f"Style: {name},{font_family},{font_size},{primary},{primary},{outline_colour},{background_colour},"
+        f"{bold},0,0,0,100,100,0,0,{border_style},{outline_px},0,{alignment},{margin_lr},{margin_lr},{margin_v},1"
+    )
+
+
+def build_ass(captions: list[dict], style: dict | None, width: int, height: int, caption_mode: str = "normal", headline: dict | None = None, duration: float | None = None) -> str:
+    """Bangun isi file .ass. Waktu caption relatif terhadap awal klip; mode: normal/word_highlight/karaoke; headline opsional."""
     merged = {**DEFAULT_CAPTION_STYLE, **(style or {})}
     font_family = str(merged.get("font_family") or "Arial")
     font_size = int(merged.get("font_size") or 56)
@@ -122,6 +143,15 @@ def build_ass(captions: list[dict], style: dict | None, width: int, height: int,
             f"Style: Default,{font_family},{font_size},{primary},{primary},{outline_colour},{background_colour},"
             f"{bold},0,0,0,100,100,0,0,{border_style},{outline_px},0,{alignment},{margin_lr},{margin_lr},{margin_v},1"
         ),
+    ]
+    headline_text = ""
+    if headline and headline.get("enabled"):
+        headline_text = str(headline.get("text") or "").strip()
+        if headline.get("uppercase"):
+            headline_text = headline_text.upper()
+        if headline_text:
+            lines.append(_extra_style("Headline", headline, int(width), int(height), default_alignment=8))
+    lines += [
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -133,4 +163,6 @@ def build_ass(captions: list[dict], style: dict | None, width: int, height: int,
             continue
         words = _clean_words(caption, uppercase)
         lines.extend(_mode_dialogues(caption, words, effective_mode, primary, highlight, uppercase))
+    if headline_text and duration and duration > 0:
+        lines.append(f"Dialogue: 0,{ass_time(0)},{ass_time(duration)},Headline,,0,0,0,,{escape_ass_text(headline_text)}")
     return "\n".join(lines) + "\n"

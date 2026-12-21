@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.schemas import PreviewRenderRequest, RenderBatchRequest, RenderClipRequest
 from app.core.config import get_settings
+from app.core.errors import AppError
 from app.core.paths import validate_managed_path
 from app.rendering import service
 from app.rendering.presets import presets_to_list
@@ -42,7 +43,10 @@ def get_render_presets() -> dict:
 
 @router.post("/clips/{clip_id}/render")
 def post_render_clip(clip_id: str, payload: RenderClipRequest, request: Request, session: Session = Depends(db_dependency)) -> dict:
-    return service.create_render_job(session, _jobs(request), _queue(request), clip_id, payload.preset, payload.filename)
+    return service.create_render_job(
+        session, _jobs(request), _queue(request), clip_id, payload.preset, payload.filename,
+        quality=payload.quality, variants=payload.variants,
+    )
 
 
 @router.post("/render/batch")
@@ -108,3 +112,12 @@ def download_render_output(output_id: str, session: Session = Depends(db_depende
     output = service.get_output_or_404(session, output_id)
     path = validate_managed_path(output.file_path, must_exist=True)
     return FileResponse(path, media_type="video/mp4", filename=Path(path).name, content_disposition_type="attachment")
+
+
+@router.get("/render/outputs/{output_id}/cover")
+def get_render_output_cover(output_id: str, session: Session = Depends(db_dependency)) -> FileResponse:
+    output = service.get_output_or_404(session, output_id)
+    if not output.cover_path:
+        raise AppError("RENDER_COVER_NOT_FOUND", "Cover untuk output ini tidak tersedia.", 404)
+    path = validate_managed_path(output.cover_path, must_exist=True)
+    return FileResponse(path, media_type="image/jpeg", filename=Path(path).name, content_disposition_type="inline")

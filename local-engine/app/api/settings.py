@@ -84,6 +84,11 @@ def get_preferences(session: Session = Depends(db_dependency)) -> dict:
 
 @router.put("/settings/preferences")
 def put_preference(payload: PreferenceUpdate, session: Session = Depends(db_dependency)) -> dict:
-    set_preference(session, payload.key, payload.value)
+    value = payload.value
+    if payload.key == "render_naming_pattern":
+        from app.rendering.service import validate_naming_pattern
+
+        value = validate_naming_pattern(str(value) if value is not None else "")
+    set_preference(session, payload.key, value)
     session.commit()
     return {"items": all_preferences(session)}

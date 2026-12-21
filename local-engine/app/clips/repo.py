@@ -4,7 +4,13 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.clips.schemas import DEFAULT_CAPTION_STYLE
+from app.clips.schemas import (
+    DEFAULT_AUDIO_PROFILE,
+    DEFAULT_CAPTION_STYLE,
+    DEFAULT_HEADLINE,
+    DEFAULT_PROGRESS_BAR,
+    DEFAULT_WATERMARK,
+)
 from app.core.errors import AppError, ConflictError
 from app.storage.models import CaptionTemplate, Clip, ClipCaption, ClipCaptionWord, SourceVideo, iso_utc
 
@@ -93,6 +99,11 @@ def clip_detail(clip: Clip, video: SourceVideo) -> dict:
         "captions": [caption_to_dict(c) for c in clip.captions],
         "crop_data": clip.crop_data,
         "crop_analyzed_at": iso_utc(clip.crop_analyzed_at),
+        "audio_profile": {**DEFAULT_AUDIO_PROFILE, **(clip.audio_profile or {})},
+        "headline": {**DEFAULT_HEADLINE, **(clip.headline or {})},
+        "watermark": {**DEFAULT_WATERMARK, **(clip.watermark or {})},
+        "progress_bar": {**DEFAULT_PROGRESS_BAR, **(clip.progress_bar or {})},
+        "ai_copy": clip.ai_copy,
         "video": {
             "id": video.id,
             "original_filename": video.original_filename,

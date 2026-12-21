@@ -203,6 +203,11 @@ class Clip(Base):
     fill_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="crop")
     caption_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="normal")
     caption_template_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    audio_profile: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    headline: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    watermark: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    progress_bar: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    ai_copy: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     caption_style: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     crop_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     crop_analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -279,6 +284,7 @@ class RenderJob(Base):
     estimated_output_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     preview_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     preview_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    quality: Mapped[str] = mapped_column(String(16), nullable=False, default="full")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -300,9 +306,41 @@ class RenderOutput(Base):
     width: Mapped[int | None] = mapped_column(Integer, nullable=True)
     height: Mapped[int | None] = mapped_column(Integer, nullable=True)
     duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cover_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     render_job: Mapped["RenderJob"] = relationship(back_populates="outputs")
+
+
+class MusicTrack(Base):
+    """Library musik lokal (file diunggah pengguna; tidak ada audio bawaan)."""
+
+    __tablename__ = "music_tracks"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    stored_path: Mapped[str] = mapped_column(Text, nullable=False)
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BrandAsset(Base):
+    """Aset brand lokal (logo/watermark gambar)."""
+
+    __tablename__ = "brand_assets"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="image")
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    stored_path: Mapped[str] = mapped_column(Text, nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    width: Mapped[int] = mapped_column(Integer, nullable=False)
+    height: Mapped[int] = mapped_column(Integer, nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class AISetting(Base):

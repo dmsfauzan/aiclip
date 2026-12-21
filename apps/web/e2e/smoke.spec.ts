@@ -73,6 +73,14 @@ test("clip editor: caption, safe area, render clip -> render queue selesai", asy
   await page.getByRole("button", { name: "Simpan Caption" }).click();
   await expect(page.getByText("Caption tersimpan.")).toBeVisible();
 
+  // Tab PHASE 9 tersedia: Audio, Overlay, AI Copy
+  await page.getByRole("button", { name: "Audio", exact: true }).click();
+  await expect(page.getByText("Background music")).toBeVisible();
+  await page.getByRole("button", { name: "Overlay", exact: true }).click();
+  await expect(page.getByText("Hook headline")).toBeVisible();
+  await page.getByRole("button", { name: "AI Copy", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Generate AI Copy/ })).toBeVisible();
+
   // Kembali ke Trim & Rasio, aktifkan safe area, lalu render
   await page.getByRole("button", { name: /Trim & Rasio/ }).click();
   await page.getByRole("button", { name: "Safe area" }).click();
@@ -81,7 +89,7 @@ test("clip editor: caption, safe area, render clip -> render queue selesai", asy
   await expect(page.getByRole("heading", { name: "Render Clip" })).toBeVisible();
   await page.locator("#renderFilename").fill("e2e-hasil");
   await page.getByRole("button", { name: "Mulai Render" }).click();
-  await expect(page.getByText(/Render diantrekan/)).toBeVisible();
+  await expect(page.getByText(/render diantrekan/i)).toBeVisible();
   await page.getByRole("link", { name: "Buka Render Queue" }).click();
   await expect(page).toHaveURL(/\/render-queue/);
   await expect(page.getByText("E2E Clip").first()).toBeVisible({ timeout: 20_000 });

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.clips import service
 from app.clips.schemas import (
     CAPTION_MODES,
+    AICopyRequest,
     CaptionMergeRequest,
     CaptionSplitRequest,
     CaptionsReplace,
@@ -114,6 +115,14 @@ def post_resync_captions(clip_id: str, session: Session = Depends(db_dependency)
 @router.post("/clips/{clip_id}/crop/analyze")
 def post_analyze_crop(clip_id: str, session: Session = Depends(db_dependency)) -> dict:
     return service.analyze_crop(session, clip_id)
+
+
+@router.post("/clips/{clip_id}/ai-copy")
+async def post_ai_copy(clip_id: str, payload: AICopyRequest | None = None, session: Session = Depends(db_dependency)) -> dict:
+    from app.ai.copywriting import generate_ai_copy
+
+    body = payload or AICopyRequest()
+    return await generate_ai_copy(session, clip_id, platform=body.platform, language=body.language)
 
 
 @router.get("/clips/editor/options")
