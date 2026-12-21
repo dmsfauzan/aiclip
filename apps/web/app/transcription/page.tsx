@@ -1,9 +1,9 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AudioLines, CheckCircle2, CircleAlert, Clock3, Copy, Languages, Loader2, Play, Trash2, X } from "lucide-react";
+import { AudioLines, CheckCircle2, CircleAlert, Clock3, Copy, Languages, Loader2, Play, Sparkles, Trash2, X } from "lucide-react";
 import { Badge, Button, Card, SectionTitle } from "@/components/ui";
 import {
-  cancelJob, deleteTranscript, getJob, getTranscriptionOptions, getVideoTranscription, getVideos,
+  alignTranscriptWords, cancelJob, deleteTranscript, getJob, getTranscriptionOptions, getVideoTranscription, getVideos,
   ImportJob, SourceVideo, startTranscription, TranscriptionOptions, Transcript, videoAssetUrl,
 } from "@/lib/engine";
 import { useAppStore } from "@/stores/app-store";
@@ -116,6 +116,22 @@ export default function TranscriptionPage() {
   async function onCancelJob() {
     if (!job || !active) return;
     try { await cancelJob(job.id); } catch (e) { setError(e instanceof Error ? e.message : "Gagal membatalkan."); }
+  }
+
+  async function onGenerateWords() {
+    if (!videoId || !transcript) return;
+    setError(""); setNotice("");
+    try {
+      const started = await alignTranscriptWords(videoId, { model: transcript.model_name, language: transcript.language || "auto" });
+      setJob({ id: started.job_id, type: "transcription", status: "pending", progress: 0, message: "Membuat word timestamps...", error: null, result: null });
+      const finished = await followJob(started.job_id);
+      if (!finished) return;
+      if (finished.status === "completed") {
+        setNotice(`Word timestamps selesai: ${finished.result?.words ?? 0} kata pada ${finished.result?.segments ?? 0} segmen.`);
+        if (selectedVideoRef.current === videoId) await loadTranscript(videoId);
+      } else if (finished.status === "cancelled") setNotice("Pembuatan word timestamps dibatalkan.");
+      else setError(finished.error?.message || "Gagal membuat word timestamps.");
+    } catch (e) { setError(e instanceof Error ? e.message : "Gagal membuat word timestamps."); }
   }
 
   async function onDeleteTranscript() {
@@ -247,7 +263,10 @@ export default function TranscriptionPage() {
             <div className="grid flex-1 place-items-center text-sm text-muted-foreground"><Loader2 className="animate-spin" /></div>
           ) : transcript ? (
             <>
-              <div className="mb-3 flex flex-wrap gap-2">
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                {(transcript.word_timestamp_count ?? 0) > 0
+                  ? <Badge tone="success">Word timestamps tersedia · {transcript.word_timestamp_count} kata</Badge>
+                  : <><Badge tone="warning">Segment timestamps only</Badge><Button type="button" variant="outline" className="px-2.5 py-1 text-xs" onClick={onGenerateWords} disabled={busy}><Sparkles size={12} className="mr-1.5" />Generate Word Timestamps</Button></>}
                 <Badge tone="accent"><Languages size={12} className="mr-1" /> {languageName(transcript.language)}</Badge>
                 <Badge tone="success">completed</Badge>
                 <Badge>{formatTs(transcript.duration)}</Badge>

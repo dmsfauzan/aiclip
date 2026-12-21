@@ -1,6 +1,6 @@
 # Architecture — AI Video Clipper (Local-First)
 
-Status: **PHASE 1–7 selesai** — Foundation, Video Processing, Transcription, AI Clip Detection, Clip Editor + Subtitle + Smart Crop, Rendering FFmpeg, serta Polish & Reliability (realtime, storage/model manager, backup/restore, Alembic, hardening, CI + E2E). Dokumen ini menjelaskan arsitektur yang sudah dibangun dan arah pengembangan berikutnya.
+Status: **PHASE 1–8 selesai** — Foundation, Video Processing, Transcription, AI Clip Detection, Clip Editor + Subtitle + Smart Crop, Rendering FFmpeg, Polish & Reliability, serta Pro Editor & Smart Captions. Dokumen ini menjelaskan arsitektur yang sudah dibangun dan arah pengembangan berikutnya.
 
 ## 1. Prinsip
 
@@ -119,6 +119,15 @@ Semua endpoint di bawah `/api`. Selain `/api/health`, wajib header `X-Engine-Tok
 | GET | `/api/models/whisper` · POST `/api/models/whisper/{model}/download` · DELETE `/api/models/whisper/{model}` | Kelola model Whisper di disk |
 | POST | `/api/security/rotate-token` | Rotasi session token engine |
 | GET | `/api/logs/tail?lines=200` | Log engine terbaru (token/API key diredaksi) |
+| GET | `/api/videos/{id}/transcript/words` · POST `.../transcript/align-words` | Word timestamps + generate ulang |
+| GET/POST | `/api/caption-templates` · PATCH/DELETE `/api/caption-templates/{id}` | Template caption bawaan & custom |
+| POST | `/api/clips/{id}/captions/{caption_id}/split` · `/api/clips/{id}/captions/merge` | Pecah / gabung caption |
+| GET | `/api/clips/{id}/captions/export?format=srt\|vtt` | Export subtitle |
+| POST | `/api/clips/{id}/captions/import?mode=replace\|append&apply=false\|true` | Preview / import SRT/VTT |
+| GET | `/api/videos/{id}/waveform` · `/api/videos/{id}/timeline-frames` | Data timeline (waveform & filmstrip) |
+| POST | `/api/clips/{id}/preview-render` · GET/DELETE `/api/render/previews/{job_id}` | Draft preview 480p (TTL) |
+| GET | `/api/ai/providers` · `/api/ai/providers/{provider}/models` | Daftar provider & model dinamis |
+| POST | `/api/videos/{id}/auto-clip-pipeline` · GET `/api/auto-pipeline/jobs/{id}` · POST `.../cancel` | Auto pipeline transkripsi → deteksi → clip |
 
 Format error seragam:
 
@@ -269,6 +278,18 @@ worker (thread via asyncio.to_thread):
 - **Keamanan**: `secure_secret_file()` menjalankan `icacls /inheritance:r /grant:r <user>:F` (fallback `chmod 600`); `rotate_token()` menulis file via file sementara + `os.replace`; access log uvicorn dimatikan di `scripts/dev.ps1` (`--no-access-log`); middleware engine menambahkan `X-Frame-Options: DENY` dan `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`. `Sec-Fetch-Site: cross-site` tidak ditolak karena fetch sah `localhost:3000 → 127.0.0.1:8787` selalu cross-site; CSRF dicegah lewat whitelist Origin + token.
 - **Fill mode blur**: `clips.fill_mode="blur"` → builder memakai graph `split → bg scale-increase+crop+boxblur → fg scale-decrease → overlay tengah → subtitles`; `crop_data` diabaikan. Preview editor menampilkan video `object-contain` di atas video kedua yang di-blur dan disinkronkan waktunya.
 - **QA**: `local-engine/ruff.toml` + `apps/web/eslint.config.mjs`; Playwright menjalankan engine & Next dev terisolasi lewat `scripts/e2e-server.ps1` (env `DATA_DIR/OUTPUT_DIR/LOGS_DIR` = `.e2e/*`, `ENGINE_TOKEN` tetap) sehingga `data/` pengguna tidak tersentuh.
+
+## 4g. Pro Editor & Smart Captions (PHASE 8)
+
+- **Word timestamps**: `run_transcription` memakai `word_timestamps=True`; kata disimpan di `transcript_words` (per segmen, waktu absolut video). `generate_captions` memetakan kata ke caption (`clip_caption_words`, waktu relatif klip) berdasarkan titik tengah kata; `adjust_captions_for_range` ikut menggeser kata; split/merge mempertahankan kata bila teks cocok.
+- **Mode caption di ASS** (`rendering/ass.py`): `word_highlight` → satu Dialogue per kata dengan kata aktif dibungkus `{\c&HBBGGRR&}`; `karaoke` → Dialogue kumulatif per kata; caption tanpa kata otomatis fallback ke mode normal. Preview editor meniru perilaku yang sama.
+- **Template**: tabel `caption_templates` (6 bawaan di-seed migrasi `0003`), `clips.caption_mode`, `clips.caption_template_id`; PATCH clip menerima keduanya, PATCH style menyimpan `highlight_color`.
+- **Timeline**: `GET /videos/{id}/waveform` menghitung peak dari `work/{id}/audio.wav` (cache `waveform.json` berisi signature ukuran+mtime+bucket); `GET /videos/{id}/timeline-frames` mengekstrak frame JPEG via FFmpeg (maks `TIMELINE_FRAMES_MAX`) dan mengembalikan data URL base64. Frontend: filmstrip + bar waveform + blok caption + playhead; drag handle trim mengubah input lokal (snap ke batas caption/kata, ambang 0,35 dtk); undo/redo menyimpan ≤50 snapshot state editor.
+- **SRT/VTT**: serializer & parser murni di `clips/captions.py`; import menerima waktu relatif klip, atau waktu absolut video bila seluruh cue berada dalam `[clip.start_time, clip.end_time]` dan melebihi durasi klip; `apply=false` mengembalikan preview tanpa menulis DB; mode `append` memvalidasi gabungan (overlap → `INVALID_CAPTIONS`).
+- **Draft preview**: `render_jobs.preview_only`, `preview_expires_at`; `runner._snapshot` memakai preset dimensi 270×480 / 480×480 / 854×480, `ultrafast` CRF 30, durasi `min(clip, RENDER_PREVIEW_SECONDS)`; output ke `data/work/previews/{job_id}/preview.mp4`; `cleanup_expired_previews()` menghapus file + baris job yang TTL-nya lewat (dipanggil saat startup, sebelum membuat preview, dan manual test). Hapus eksplisit via `DELETE /api/render/previews/{job_id}`.
+- **Estimasi render**: `estimated_seconds` dari rata-rata `render_speed` (durasi output / waktu proses) job selesai non-preview dengan preset sama (default 0,6× realtime), `estimated_output_bytes`; `render_speed` aktual disimpan setelah selesai.
+- **AI+**: `api/ai.py` mengambil daftar model dari Ollama `/api/tags` atau 9Router `/models` (API key opsional dari query atau tersimpan). Fallback provider di `clip_detection/service.py` hanya dicek sebelum job deteksi dimulai (`AI_FALLBACK_ENABLED`, `AI_FALLBACK_PROVIDER`), konfigurasi fallback dibangun dari env/default. Auto pipeline (`clip_detection/pipeline.py`): sub-job transkripsi bila belum ada transkrip → sub-job deteksi → `create_from_candidate` untuk `create_top_clips` kandidat; error tiap tahap dibungkus `PIPELINE_*`; status sub-job dapat dipantau di `/api/jobs/{id}`.
+- **Migrasi**: `0003_phase8_pro_editor` (tabel `transcript_words`, `clip_caption_words`, `caption_templates`, kolom clip & render_jobs, seed template).
 
 ## 5. Database
 

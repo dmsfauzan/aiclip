@@ -1,23 +1,27 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle, CheckCircle2, CircleAlert, Clapperboard, Clock3, Crop, FileText, Film, Loader2, Pause, Play, Plus, RefreshCw, Repeat, Save, Scissors, Sparkles, Trash2, Type, X,
+  AlertTriangle, CheckCircle2, CircleAlert, Clapperboard, Clock3, Crop, Download, FileText, Film, Loader2, Merge, Pause, Play, Plus, Redo2, RefreshCw, Repeat, Save, Scissors, SplitSquareHorizontal, Sparkles, Trash2, Type, Undo2, Upload, X,
 } from "lucide-react";
 import { Badge, Button, Card, Input, SectionTitle } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/app-store";
 import {
-  analyzeClipCrop, ClipCandidate, createClipFromCandidate, deleteClip as apiDeleteClip, getClip, getClipCandidates, getClips,
-  getRenderPresets, getVideos, putClipCaptions, renderBatch, renderClip, RenderPreset, resyncClipCaptions, savePreference, SourceVideo, updateClip, videoAssetUrl,
+  analyzeClipCrop, ClipCandidate, createClipFromCandidate, deleteClip as apiDeleteClip, downloadCaptionFile, getCaptionTemplates, getClip, getClipCandidates, getClips,
+  getRenderPresets, getTimelineFrames, getTranscriptWords, getVideos, getWaveform, importCaptions, mergeCaptions, previewRenderClip, putClipCaptions, renderBatch, renderClip, RenderPreset, resyncClipCaptions, savePreference, SourceVideo, splitCaption, updateClip, videoAssetUrl,
 } from "@/lib/engine";
 import { cropAt, formatTimecode, targetDimensions, type CropPlan, type CropRect } from "@/lib/crop";
 
-type Caption = { id?: string; start_time: number; end_time: number; text: string; edited?: boolean };
+type CaptionWord = { start_time: number; end_time: number; word: string };
+type Caption = { id?: string; start_time: number; end_time: number; text: string; edited?: boolean; words?: CaptionWord[] };
 type ClipStyle = {
-  font_family: string; font_size: number; bold: boolean; uppercase: boolean; text_color: string; outline_color: string;
+  font_family: string; font_size: number; bold: boolean; uppercase: boolean; text_color: string; highlight_color: string; outline_color: string;
   outline_width: number; background_color: string; background_opacity: number; position: "top" | "middle" | "bottom"; margin_v: number;
 };
+type ClipTemplate = { id: string; name: string; mode: string; style: Record<string, any>; is_builtin: boolean };
+type EditorSnapshot = { title: string; startInput: string; endInput: string; style: ClipStyle; captions: Caption[]; captionMode: string; captionTemplateId: string };
 type Tab = "trim" | "captions" | "style" | "crop";
+const CAPTION_MODE_LABELS: Record<string, string> = { normal: "Normal", word_highlight: "Word Highlight", karaoke: "Karaoke", sentence: "Sentence", speaker: "Speaker (dasar)" };
 
 const FONTS = ["Arial", "Impact", "Segoe UI", "Verdana", "Tahoma", "Georgia", "Trebuchet MS"];
 const ASPECTS = [
@@ -26,7 +30,7 @@ const ASPECTS = [
   { key: "16:9", label: "16:9", desc: "Landscape" },
 ] as const;
 const DEFAULT_STYLE: ClipStyle = {
-  font_family: "Arial", font_size: 56, bold: true, uppercase: false, text_color: "#FFFFFF", outline_color: "#000000",
+  font_family: "Arial", font_size: 56, bold: true, uppercase: false, text_color: "#FFFFFF", highlight_color: "#FFE600", outline_color: "#000000",
   outline_width: 3, background_color: "#000000", background_opacity: 0.0, position: "bottom", margin_v: 10,
 };
 
@@ -85,6 +89,24 @@ export default function ClipEditorPage() {
   const setPrefs = useAppStore((s) => s.setPrefs);
   const [showSafeArea, setShowSafeArea] = useState(false);
   const blurredBackdropRef = useRef<HTMLVideoElement>(null);
+  const [captionMode, setCaptionMode] = useState("normal");
+  const [templateId, setTemplateId] = useState("");
+  const [templates, setTemplates] = useState<ClipTemplate[]>([]);
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [waveform, setWaveform] = useState<number[]>([]);
+  const [timelineFrames, setTimelineFrames] = useState<string[]>([]);
+  const [transcriptWords, setTranscriptWords] = useState<Array<{ start_time: number; end_time: number; word: string }>>([]);
+  const [history, setHistory] = useState<{ past: EditorSnapshot[]; future: EditorSnapshot[] }>({ past: [], future: [] });
+  const [timelineBusy, setTimelineBusy] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const snapshotRef = useRef<EditorSnapshot>({ title: "", startInput: "0", endInput: "0", style: DEFAULT_STYLE, captions: [], captionMode: "normal", captionTemplateId: "" });
+  const historyRef = useRef(history);
+  const dragRef = useRef<{ side: "start" | "end"; x: number; baseStart: number; baseEnd: number; width: number; moved: boolean } | null>(null);
+  const previewTimeRef = useRef(0);
+  const togglePlayRef = useRef<(() => void) | null>(null);
+  const seekRef = useRef<((next: number) => void) | null>(null);
+  useEffect(() => { previewTimeRef.current = previewTime; }, [previewTime]);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -108,12 +130,15 @@ export default function ClipEditorPage() {
     setStartInput(String(data.start_time));
     setEndInput(String(data.end_time));
     setStyle({ ...DEFAULT_STYLE, ...(data.caption_style || {}) });
-    setCaptions((data.captions || []).map((c: any) => ({ id: c.id, start_time: c.start_time, end_time: c.end_time, text: c.text, edited: c.edited })));
+    setCaptions((data.captions || []).map((c: any) => ({ id: c.id, start_time: c.start_time, end_time: c.end_time, text: c.text, edited: c.edited, words: c.words || [] })));
+    setCaptionMode(data.caption_mode || "normal");
+    setTemplateId(data.caption_template_id || "");
     setCropPlan(data.crop_data || null);
     setDirtyStyle(false);
     setDirtyCaptions(false);
     setPreviewTime(0);
     setPlaying(false);
+    setHistory({ past: [], future: [] });
     const video = videoRef.current;
     if (video) {
       try { video.pause(); video.currentTime = data.start_time; } catch { /* metadata belum siap */ }
@@ -219,6 +244,20 @@ export default function ClipEditorPage() {
     () => captions.find((c) => previewTime >= c.start_time - 0.001 && previewTime < c.end_time - 0.001) ?? null,
     [captions, previewTime],
   );
+  const clipPeaks = useMemo(() => {
+    if (!clip || waveform.length === 0) return [] as number[];
+    const sourceDuration = Number(clip.video?.duration_seconds) || 0;
+    if (sourceDuration <= 0) return [] as number[];
+    const perSecond = waveform.length / sourceDuration;
+    const from = Math.max(0, Math.floor(clip.start_time * perSecond));
+    const to = Math.min(waveform.length, Math.max(from + 1, Math.ceil(clip.end_time * perSecond)));
+    const slice = waveform.slice(from, to);
+    const maxBars = 140;
+    const step = Math.max(1, Math.ceil(slice.length / maxBars));
+    const bars: number[] = [];
+    for (let i = 0; i < slice.length; i += step) bars.push(Math.max(...slice.slice(i, i + step)));
+    return bars;
+  }, [clip, waveform]);
 
   useEffect(() => {
     if (!token) return;
@@ -226,6 +265,89 @@ export default function ClipEditorPage() {
   }, [token]);
 
   useEffect(() => { if (typeof prefs.show_safe_area === "boolean") setShowSafeArea(prefs.show_safe_area); }, [prefs.show_safe_area]);
+
+  useEffect(() => {
+    if (!token) return;
+    getCaptionTemplates().then(({ items }) => setTemplates(items)).catch(() => undefined);
+  }, [token]);
+
+  // Snapshot untuk undo/redo selalu mengikuti state terbaru
+  useEffect(() => {
+    snapshotRef.current = { title, startInput, endInput, style, captions, captionMode, captionTemplateId: templateId };
+  }, [title, startInput, endInput, style, captions, captionMode, templateId]);
+  useEffect(() => { historyRef.current = history; }, [history]);
+
+  function pushHistory() {
+    setHistory((h) => ({ past: [...h.past.slice(-49), snapshotRef.current], future: [] }));
+  }
+  function restoreSnapshot(snap: EditorSnapshot) {
+    setTitle(snap.title); setStartInput(snap.startInput); setEndInput(snap.endInput);
+    setStyle(snap.style); setCaptions(snap.captions); setCaptionMode(snap.captionMode); setTemplateId(snap.captionTemplateId);
+    setDirtyStyle(true); setDirtyCaptions(true);
+  }
+  function undo() {
+    const h = historyRef.current;
+    if (h.past.length === 0) return;
+    const previous = h.past[h.past.length - 1];
+    setHistory({ past: h.past.slice(0, -1), future: [snapshotRef.current, ...h.future].slice(0, 50) });
+    restoreSnapshot(previous);
+  }
+  function redo() {
+    const h = historyRef.current;
+    if (h.future.length === 0) return;
+    const next = h.future[0];
+    setHistory({ past: [...h.past, snapshotRef.current].slice(-50), future: h.future.slice(1) });
+    restoreSnapshot(next);
+  }
+
+  // Muat waveform + filmstrip + kata transkrip saat klip (rentang tersimpan) berubah
+  useEffect(() => {
+    if (!token || !clip) { setWaveform([]); setTimelineFrames([]); return; }
+    let cancelled = false;
+    setTimelineBusy(true);
+    const sourceVideoId = clip.source_video_id as string;
+    Promise.allSettled([
+      getWaveform(sourceVideoId),
+      getTimelineFrames(sourceVideoId, clip.start_time, clip.end_time, 10),
+      getTranscriptWords(sourceVideoId),
+    ]).then(([wave, frames, words]) => {
+      if (cancelled) return;
+      if (wave.status === "fulfilled") setWaveform(wave.value.peaks || []);
+      if (frames.status === "fulfilled") setTimelineFrames((frames.value.frames || []).map((f: any) => f.image));
+      if (words.status === "fulfilled") setTranscriptWords(words.value.words || []);
+    }).finally(() => { if (!cancelled) setTimelineBusy(false); });
+    return () => { cancelled = true; };
+  }, [token, clip?.id, clip?.start_time, clip?.end_time, clip?.updated_at]);
+
+  // Keyboard shortcuts editor
+  useEffect(() => {
+    if (!clip) return;
+    const handler = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing = !!target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable);
+      const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && key === "z") {
+        if (typing) return;
+        event.preventDefault();
+        if (event.shiftKey) redo(); else undo();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && key === "y") { if (typing) return; event.preventDefault(); redo(); return; }
+      if (typing) return;
+      const current = clipRef.current;
+      if (!current) return;
+      if (event.code === "Space") { event.preventDefault(); togglePlayRef.current?.(); return; }
+      if (key === "i") { setStartInput(String(round3(current.start_time + previewTimeRef.current))); return; }
+      if (key === "o") { setEndInput(String(round3(current.start_time + previewTimeRef.current))); return; }
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault();
+        const step = (event.shiftKey ? 1 : 0.1) * (event.key === "ArrowLeft" ? -1 : 1);
+        seekRef.current?.(Math.min(Math.max(0, previewTimeRef.current + step), current.duration));
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [clip]);
 
   async function toggleSafeArea() {
     const next = !showSafeArea;
@@ -306,6 +428,128 @@ export default function ClipEditorPage() {
     try { video.currentTime = clip.start_time + clamped; } catch { /* ignore */ }
     setPreviewTime(clamped);
   }
+  togglePlayRef.current = togglePlay;
+  seekRef.current = seekPreview;
+
+  // ---- PHASE 8: template, timeline drag, split/merge, import/export, draft preview
+  function applyTemplate(id: string) {
+    setTemplateId(id);
+    const template = templates.find((t) => t.id === id);
+    if (template) {
+      pushHistory();
+      setStyle({ ...DEFAULT_STYLE, ...(template.style as Partial<ClipStyle>) });
+      setCaptionMode(template.mode);
+      setDirtyStyle(true);
+      setNotice(`Template "${template.name}" diterapkan ke form — klik Simpan Style untuk menyimpan.`);
+    }
+  }
+
+  function onTimelinePointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    if (!clip || !trackRef.current) return;
+    const rect = trackRef.current.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    seekPreview(ratio * clip.duration);
+  }
+
+  function snapTime(value: number, excludeStart: boolean) {
+    if (!snapEnabled || !clip) return round3(value);
+    const candidates: number[] = [];
+    for (const c of captions) { candidates.push(c.start_time, c.end_time); }
+    for (const w of transcriptWords) {
+      const s = w.start_time - clip.start_time;
+      if (s >= 0 && s <= clip.duration) candidates.push(s);
+    }
+    let best = value, bestDist = 0.35;
+    for (const candidate of candidates) {
+      const dist = Math.abs(candidate - value);
+      if (dist < bestDist) { best = candidate; bestDist = dist; }
+    }
+    return round3(Math.min(clip.duration, Math.max(0, best)));
+  }
+
+  function startTrimDrag(side: "start" | "end", event: React.PointerEvent) {
+    event.preventDefault(); event.stopPropagation();
+    if (!clip || !trackRef.current) return;
+    pushHistory();
+    const rect = trackRef.current.getBoundingClientRect();
+    dragRef.current = { side, x: event.clientX, baseStart: clip.start_time, baseEnd: clip.end_time, width: Math.max(1, rect.width), moved: false };
+    const onMove = (moveEvent: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const secondsPerPixel = (drag.baseEnd - drag.baseStart) / drag.width;
+      const delta = (moveEvent.clientX - drag.x) * secondsPerPixel;
+      const videoDuration = Number(clip.video?.duration_seconds || clip.end_time);
+      if (drag.side === "start") {
+        let nextStart = snapTime(Math.min(drag.baseStart + delta, drag.baseEnd - 1), false);
+        nextStart = Math.max(0, nextStart);
+        setStartInput(String(nextStart));
+      } else {
+        let nextEnd = snapTime(Math.max(drag.baseEnd + delta, drag.baseStart + 1), true);
+        nextEnd = Math.min(videoDuration, nextEnd);
+        setEndInput(String(nextEnd));
+      }
+      drag.moved = true;
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      dragRef.current = null;
+      if (clipRef.current) setNotice("Rentang diubah lewat timeline — klik Simpan Perubahan untuk menerapkan.");
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  async function splitAtPlayhead() {
+    if (!clip) return;
+    if (dirtyCaptions) { setError("Simpan perubahan caption terlebih dahulu sebelum memecah caption."); return; }
+    const index = captions.findIndex((c) => c.id && previewTime > c.start_time + 0.06 && previewTime < c.end_time - 0.06);
+    if (index < 0) { setError("Posisikan playhead di dalam sebuah caption (bukan di tepi) untuk memecahnya."); return; }
+    const caption = captions[index];
+    const result = await run("caption-op", () => splitCaption(clip.id, caption.id as string, round3(previewTime)), "Gagal memecah caption.");
+    if (result) { applyClip(result); setNotice(`Caption dipecah di ${previewTime.toFixed(2)} dtk.`); }
+  }
+
+  async function mergeWithNext(index: number) {
+    if (!clip) return;
+    if (dirtyCaptions) { setError("Simpan perubahan caption terlebih dahulu sebelum menggabung caption."); return; }
+    const first = captions[index];
+    const second = captions[index + 1];
+    if (!first?.id || !second?.id) { setError("Tidak ada caption berikutnya untuk digabung."); return; }
+    const result = await run("caption-op", () => mergeCaptions(clip.id, [first.id as string, second.id as string]), "Gagal menggabung caption.");
+    if (result) { applyClip(result); setNotice("Dua caption digabung."); }
+  }
+
+  async function exportSubtitle(format: "srt" | "vtt") {
+    if (!clip) return;
+    await run("caption-io", () => downloadCaptionFile(clip.id, format), "Gagal export subtitle.");
+  }
+
+  async function onImportSubtitle(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !clip) return;
+    await run("caption-io", async () => {
+      const preview = await importCaptions(clip.id, file, "replace", false);
+      const previewText = (preview.items || []).slice(0, 4).map((c: any) => `${c.start_time.toFixed(1)}–${c.end_time.toFixed(1)}  ${c.text}`).join("\n");
+      if (!window.confirm(`Import ${preview.count} cue dari "${file.name}" akan MENGGANTI ${captions.length} caption saat ini.\n\n${previewText}${preview.count > 4 ? "\n…" : ""}\n\nLanjutkan?`)) return;
+      const applied = await importCaptions(clip.id, file, "replace", true);
+      applyClip(applied.clip);
+      setNotice(`${applied.imported} cue subtitle diimpor dari ${file.name}.`);
+    }, "Gagal import subtitle.");
+  }
+
+  async function previewDraft() {
+    if (!clip || !renderModal) return;
+    setRendering(true); resetMessages();
+    try {
+      const job = await previewRenderClip(renderModal.clipId, renderModal.preset);
+      setNotice(`Draft preview diantrekan (${job.output_filename}, 480p, maks 5 dtk). Hasil muncul di Render Queue.`);
+      setNoticeLink("/render-queue");
+      setRenderModal(null);
+    } catch (e) { setError(msg(e, "Gagal memulai draft preview.")); setRenderModal(null); }
+    finally { setRendering(false); }
+  }
 
   async function run<T>(key: string, action: () => Promise<T>, fallback: string): Promise<T | null> {
     setBusy(key); resetMessages();
@@ -339,11 +583,13 @@ export default function ClipEditorPage() {
 
   async function saveStyle(nextStyle: ClipStyle = style) {
     if (!clip) return;
-    const result = await run("style", () => updateClip(clip.id, { caption_style: nextStyle }), "Gagal menyimpan style subtitle.");
-    if (result) { applyClip(result); setNotice("Style subtitle tersimpan."); }
+    const result = await run("style", () => updateClip(clip.id, {
+      caption_style: nextStyle, caption_mode: captionMode, caption_template_id: templateId || null,
+    }), "Gagal menyimpan style subtitle.");
+    if (result) { applyClip(result); setNotice("Style & mode subtitle tersimpan."); }
   }
 
-  function updateStyle<K extends keyof ClipStyle>(key: K, value: ClipStyle[K]) { setStyle((s) => ({ ...s, [key]: value })); setDirtyStyle(true); }
+  function updateStyle<K extends keyof ClipStyle>(key: K, value: ClipStyle[K]) { pushHistory(); setStyle((s) => ({ ...s, [key]: value })); setDirtyStyle(true); }
 
   function validateCaptionsLocally(): string | null {
     if (!clip) return "Clip belum dipilih.";
@@ -382,13 +628,14 @@ export default function ClipEditorPage() {
     const next = captions.filter((c) => c.start_time > start).sort((a, b) => a.start_time - b.start_time)[0];
     const end = Math.min(round3(Math.min(start + 2, clip.duration)), next ? next.start_time : Infinity);
     if (end - start < 0.05) { setError("Tidak ada ruang waktu untuk caption baru di posisi playhead."); return; }
-    const updated = [...captions, { start_time: round3(start), end_time: round3(end), text: "Caption baru" }].sort((a, b) => a.start_time - b.start_time);
+    pushHistory();
+    const updated = [...captions, { start_time: round3(start), end_time: round3(end), text: "Caption baru", words: [] }].sort((a, b) => a.start_time - b.start_time);
     setCaptions(updated); setDirtyCaptions(true);
   }
-  function updateCaption(index: number, patch: Partial<Caption>) { setCaptions((list) => list.map((c, i) => (i === index ? { ...c, ...patch } : c))); setDirtyCaptions(true); }
-  function removeCaption(index: number) { setCaptions((list) => list.filter((_, i) => i !== index)); setDirtyCaptions(true); }
+  function updateCaption(index: number, patch: Partial<Caption>) { pushHistory(); setCaptions((list) => list.map((c, i) => (i === index ? { ...c, ...patch, words: (patch.text !== undefined || patch.start_time !== undefined || patch.end_time !== undefined) ? [] : c.words } : c))); setDirtyCaptions(true); }
+  function removeCaption(index: number) { pushHistory(); setCaptions((list) => list.filter((_, i) => i !== index)); setDirtyCaptions(true); }
   function stampCaption(index: number, field: "start_time" | "end_time") { updateCaption(index, { [field]: round3(previewTime) } as Partial<Caption>); }
-  function sortCaptions() { setCaptions((list) => [...list].sort((a, b) => a.start_time - b.start_time)); setDirtyCaptions(true); }
+  function sortCaptions() { pushHistory(); setCaptions((list) => [...list].sort((a, b) => a.start_time - b.start_time)); setDirtyCaptions(true); }
 
   async function analyzeCrop() {
     if (!clip) return;
@@ -484,9 +731,11 @@ export default function ClipEditorPage() {
           )}
 
           <Card className="p-4">
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-sm font-semibold"><Film size={15} className="text-primary" /> Preview</h2>
               <div className="flex items-center gap-1.5">
+                <button type="button" onClick={undo} disabled={history.past.length === 0} title="Undo (Ctrl+Z)" className="rounded-md border border-border p-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:opacity-40"><Undo2 size={13} /></button>
+                <button type="button" onClick={redo} disabled={history.future.length === 0} title="Redo (Ctrl+Shift+Z)" className="rounded-md border border-border p-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:opacity-40"><Redo2 size={13} /></button>
                 <button type="button" onClick={toggleSafeArea} className={cn("rounded-md border px-2 py-1 text-[11px] transition", showSafeArea ? "border-primary/50 bg-primary/10 text-primary" : "border-border text-muted-foreground")}>Safe area</button>
                 <button type="button" onClick={() => setLoop((v) => !v)} className={cn("flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition", loop ? "border-primary/50 bg-primary/10 text-primary" : "border-border text-muted-foreground")}><Repeat size={12} /> Loop klip</button>
               </div>
@@ -506,7 +755,7 @@ export default function ClipEditorPage() {
                     // eslint-disable-next-line jsx-a11y/media-has-caption
                     <video key={clip.source_video_id} ref={videoRef} src={videoAssetUrl(clip.source_video_id, "file")} poster={videoAssetUrl(clip.source_video_id, "thumbnail")} onLoadedMetadata={onLoadedMetadata} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} playsInline className="absolute max-w-none" style={rect ? { width: rect.srcW * (canvasW / rect.cropW), height: rect.srcH * (canvasW / rect.cropW), left: -rect.x * (canvasW / rect.cropW), top: -rect.y * (canvasW / rect.cropW) } : { inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />
                   )}
-                  {activeCaption && <SubtitleOverlay caption={activeCaption.text} style={style} aspect={aspect} canvasW={canvasW} />}
+                  {activeCaption && <SubtitleOverlay caption={activeCaption} style={style} aspect={aspect} canvasW={canvasW} mode={captionMode} time={previewTime} />}
                   {showSafeArea && aspect === "9:16" && (
                     <div className="pointer-events-none absolute inset-0 z-20" aria-hidden>
                       <div className="absolute inset-x-0 top-0 border-b border-dashed border-white/50 bg-black/25" style={{ height: "10%" }} />
@@ -523,6 +772,44 @@ export default function ClipEditorPage() {
                   </div>
                 </div>
                 <p className="mt-2 text-center text-[11px] text-muted-foreground">Video sumber {formatTimecode(clip.start_time)}–{formatTimecode(clip.end_time)} · preview hanya memutar rentang klip.</p>
+
+                {/* Timeline: filmstrip, waveform, blok caption, playhead, drag trim */}
+                <div className="mt-3 rounded-xl border border-border bg-background/50 p-2.5">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-[.14em] text-muted-foreground">Timeline {timelineBusy && <Loader2 size={11} className="ml-1 inline animate-spin" />}</span>
+                    <div className="flex items-center gap-1.5">
+                      <button type="button" onClick={() => setSnapEnabled((v) => !v)} className={cn("rounded-md border px-2 py-0.5 text-[10px] transition", snapEnabled ? "border-primary/50 bg-primary/10 text-primary" : "border-border text-muted-foreground")}>Snap {snapEnabled ? "ON" : "OFF"}</button>
+                      <span className="text-[10px] text-muted-foreground">Space · I · O · ←/→ · Ctrl+Z</span>
+                    </div>
+                  </div>
+                  <div ref={trackRef} onPointerDown={onTimelinePointerDown} className="relative cursor-pointer select-none overflow-hidden rounded-lg border border-border bg-black/50">
+                    <div className="flex h-10 w-full">
+                      {timelineFrames.length > 0 ? timelineFrames.map((src, i) => (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img key={i} src={src} alt="" draggable={false} className="h-full min-w-0 flex-1 object-cover opacity-90" />
+                      )) : <div className="grid flex-1 place-items-center text-[10px] text-muted-foreground">Filmstrip belum tersedia</div>}
+                    </div>
+                    <div className="flex h-12 w-full items-center gap-[1px] border-t border-border/60 bg-background/60 px-0.5">
+                      {clipPeaks.length > 0 ? clipPeaks.map((peak, i) => (
+                        <span key={i} className="min-w-0 flex-1 rounded-sm bg-primary/60" style={{ height: `${Math.max(4, Math.round(peak * 100))}%` }} />
+                      )) : <span className="w-full text-center text-[10px] text-muted-foreground">Waveform belum tersedia</span>}
+                    </div>
+                    <div className="relative h-6 border-t border-border/60 bg-background/40">
+                      {captions.map((caption, i) => {
+                        const d = Math.max(0.01, clip.duration);
+                        const left = Math.min(100, Math.max(0, (caption.start_time / d) * 100));
+                        const width = Math.min(100 - left, Math.max(0.8, ((caption.end_time - caption.start_time) / d) * 100));
+                        return <span key={caption.id || i} title={caption.text} className={cn("absolute top-1 h-4 overflow-hidden rounded-sm px-1 text-[9px] leading-4", (caption.words?.length || 0) > 0 ? "bg-accent/60 text-white" : "bg-primary/50 text-primary-foreground")} style={{ left: `${left}%`, width: `${width}%` }}>{caption.text}</span>;
+                      })}
+                    </div>
+                    {/* Playhead */}
+                    <div className="pointer-events-none absolute bottom-0 top-0 z-10 w-px bg-red-400" style={{ left: `${clip.duration > 0 ? Math.min(100, (previewTime / clip.duration) * 100) : 0}%` }}><span className="absolute -top-0.5 -left-1 size-2 rounded-full bg-red-400" /></div>
+                    {/* Drag handle trim kiri/kanan (mengubah input start/end lokal) */}
+                    <div role="slider" aria-label="Geser start klip" tabIndex={-1} onPointerDown={(e) => startTrimDrag("start", e)} className="absolute bottom-0 left-0 top-0 z-20 flex w-5 cursor-ew-resize items-center justify-center bg-primary/25 hover:bg-primary/40"><span className="h-8 w-1 rounded-full bg-primary" /></div>
+                    <div role="slider" aria-label="Geser end klip" tabIndex={-1} onPointerDown={(e) => startTrimDrag("end", e)} className="absolute bottom-0 right-0 top-0 z-20 flex w-5 cursor-ew-resize items-center justify-center bg-primary/25 hover:bg-primary/40"><span className="h-8 w-1 rounded-full bg-primary" /></div>
+                  </div>
+                  <div className="mt-1 flex justify-between text-[10px] text-muted-foreground"><span>{formatTimecode(clip.start_time)}</span><span>Drag handle kiri/kanan untuk trim (snap ke caption/kata) · klik timeline untuk seek</span><span>{formatTimecode(clip.end_time)}</span></div>
+                </div>
               </>
             ) : (
               <div className="grid min-h-[320px] place-items-center rounded-xl border border-dashed border-border p-6 text-center"><div><Film className="mx-auto mb-3 text-muted-foreground" size={28} /><p className="text-sm text-muted-foreground">{loading ? "Memuat clip..." : "Pilih clip atau buat dari kandidat AI untuk mulai mengedit."}</p></div></div>
@@ -547,18 +834,18 @@ export default function ClipEditorPage() {
                 <div className="space-y-5">
                   <div>
                     <label className="mb-2 block text-sm font-medium" htmlFor="clipTitle">Judul clip</label>
-                    <Input id="clipTitle" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} />
+                    <Input id="clipTitle" value={title} onChange={(e) => { pushHistory(); setTitle(e.target.value); }} maxLength={200} />
                   </div>
                   <div className="grid gap-4 sm:grid-cols-3">
                     <div>
                       <label className="mb-2 block text-sm font-medium" htmlFor="startTime">Start (detik)</label>
-                      <Input id="startTime" type="number" step={0.1} min={0} max={clip.video.duration_seconds} value={startInput} onChange={(e) => setStartInput(e.target.value)} />
-                      <button type="button" className="mt-1.5 text-[11px] text-primary hover:underline" onClick={() => setStartInput(String(round3(clip.start_time + previewTime)))}>Ambil dari playhead ({formatTimecode(clip.start_time + previewTime)})</button>
+                      <Input id="startTime" type="number" step={0.1} min={0} max={clip.video.duration_seconds} value={startInput} onChange={(e) => { pushHistory(); setStartInput(e.target.value); }} />
+                      <button type="button" className="mt-1.5 text-[11px] text-primary hover:underline" onClick={() => { pushHistory(); setStartInput(String(round3(clip.start_time + previewTime))); }}>Ambil dari playhead ({formatTimecode(clip.start_time + previewTime)})</button>
                     </div>
                     <div>
                       <label className="mb-2 block text-sm font-medium" htmlFor="endTime">End (detik)</label>
-                      <Input id="endTime" type="number" step={0.1} min={0} max={clip.video.duration_seconds} value={endInput} onChange={(e) => setEndInput(e.target.value)} />
-                      <button type="button" className="mt-1.5 text-[11px] text-primary hover:underline" onClick={() => setEndInput(String(round3(clip.start_time + previewTime)))}>Ambil dari playhead ({formatTimecode(clip.start_time + previewTime)})</button>
+                      <Input id="endTime" type="number" step={0.1} min={0} max={clip.video.duration_seconds} value={endInput} onChange={(e) => { pushHistory(); setEndInput(e.target.value); }} />
+                      <button type="button" className="mt-1.5 text-[11px] text-primary hover:underline" onClick={() => { pushHistory(); setEndInput(String(round3(clip.start_time + previewTime))); }}>Ambil dari playhead ({formatTimecode(clip.start_time + previewTime)})</button>
                     </div>
                     <div>
                       <span className="mb-2 block text-sm font-medium">Durasi klip</span>
@@ -609,7 +896,17 @@ export default function ClipEditorPage() {
                     <Button type="button" variant="outline" onClick={resyncCaptions} disabled={busy === "captions"}><Sparkles size={14} className="mr-2" /> Sinkronkan ulang dari transkrip</Button>
                     <Button type="button" onClick={saveCaptions} disabled={busy === "captions" || !dirtyCaptions}>{busy === "captions" ? <Loader2 size={15} className="mr-2 animate-spin" /> : <Save size={15} className="mr-2" />}Simpan Caption</Button>
                   </div>
-                  <p className="mb-3 text-xs text-muted-foreground">Waktu relatif terhadap awal klip (0–{clip.duration.toFixed(2)} dtk). Klik “Ambil” untuk memakai posisi playhead. Preview di kiri diperbarui langsung tanpa menunggu simpan.</p>
+                  <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background/40 p-2">
+                    <Button type="button" variant="outline" className="px-2.5 py-1.5 text-xs" onClick={splitAtPlayhead} disabled={busy === "caption-op"}><SplitSquareHorizontal size={13} className="mr-1.5" /> Pecah di playhead</Button>
+                    <Button type="button" variant="outline" className="px-2.5 py-1.5 text-xs" onClick={() => { const idx = captions.findIndex((c) => previewTime >= c.start_time && previewTime < c.end_time); if (idx >= 0) mergeWithNext(idx); else setError("Posisikan playhead di caption yang akan digabung dengan caption berikutnya."); }} disabled={busy === "caption-op"}><Merge size={13} className="mr-1.5" /> Gabung dgn berikutnya</Button>
+                    <span className="mx-1 h-4 w-px bg-border" />
+                    <Button type="button" variant="outline" className="px-2.5 py-1.5 text-xs" onClick={() => exportSubtitle("srt")} disabled={busy === "caption-io" || captions.length === 0}><Download size={13} className="mr-1.5" /> Export SRT</Button>
+                    <Button type="button" variant="outline" className="px-2.5 py-1.5 text-xs" onClick={() => exportSubtitle("vtt")} disabled={busy === "caption-io" || captions.length === 0}><Download size={13} className="mr-1.5" /> Export VTT</Button>
+                    <Button type="button" variant="outline" className="px-2.5 py-1.5 text-xs" onClick={() => importInputRef.current?.click()} disabled={busy === "caption-io" || dirtyCaptions}><Upload size={13} className="mr-1.5" /> Import SRT/VTT</Button>
+                    <input ref={importInputRef} type="file" accept=".srt,.vtt" className="hidden" onChange={onImportSubtitle} />
+                    <span className="text-[11px] text-muted-foreground">{transcriptWords.length > 0 ? `${transcriptWords.length} kata bertimestamp tersedia (highlight/karaoke siap)` : "Transkrip belum punya word timestamps"}</span>
+                  </div>
+                  <p className="mb-3 text-xs text-muted-foreground">Waktu relatif terhadap awal klip (0–{clip.duration.toFixed(2)} dtk). Klik “Ambil” untuk memakai posisi playhead. Preview di kiri diperbarui langsung tanpa menunggu simpan. Pecah/gabung & import membutuhkan caption tersimpan (simpan dulu perubahan).</p>
                   {captions.length === 0 ? (
                     <div className="grid flex-1 place-items-center rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted-foreground">Belum ada caption. Tambah manual di playhead atau sinkronkan dari transkrip.</div>
                   ) : (
@@ -638,14 +935,17 @@ export default function ClipEditorPage() {
                 <div className="space-y-5">
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div><label className="mb-2 block text-sm font-medium" htmlFor="fontFamily">Font</label><select id="fontFamily" value={style.font_family} onChange={(e) => updateStyle("font_family", e.target.value)} className="select">{FONTS.map((font) => <option key={font} value={font} style={{ fontFamily: font }}>{font}</option>)}</select></div>
+                    <div><label className="mb-2 block text-sm font-medium" htmlFor="captionMode">Mode caption</label><select id="captionMode" value={captionMode} onChange={(e) => { pushHistory(); setCaptionMode(e.target.value); setDirtyStyle(true); }} className="select">{Object.entries(CAPTION_MODE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></div>
+                    <div><label className="mb-2 block text-sm font-medium" htmlFor="captionTemplate">Template</label><select id="captionTemplate" value={templateId} onChange={(e) => applyTemplate(e.target.value)} className="select"><option value="">Custom / default</option>{templates.map((template) => <option key={template.id} value={template.id}>{template.name}{template.is_builtin ? " · built-in" : ""}</option>)}</select></div>
                     <div><label className="mb-2 block text-sm font-medium" htmlFor="fontSize">Ukuran font: {style.font_size}px <span className="text-xs font-normal text-muted-foreground">(kanvas {dims[0]}px)</span></label><input id="fontSize" type="range" min={24} max={120} step={1} value={style.font_size} onChange={(e) => updateStyle("font_size", Number(e.target.value))} className="w-full accent-[hsl(var(--primary))]" /></div>
                   </div>
                   <div className="flex flex-wrap gap-5">
                     <Toggle label="Bold" checked={style.bold} onChange={(v) => updateStyle("bold", v)} />
                     <Toggle label="HURUF BESAR" checked={style.uppercase} onChange={(v) => updateStyle("uppercase", v)} />
                   </div>
-                  <div className="grid gap-4 sm:grid-cols-3">
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                     <ColorField id="textColor" label="Warna teks" value={style.text_color} onChange={(v) => updateStyle("text_color", v)} />
+                    <ColorField id="highlightColor" label="Warna highlight (kata aktif)" value={style.highlight_color} onChange={(v) => updateStyle("highlight_color", v)} />
                     <ColorField id="outlineColor" label="Warna outline" value={style.outline_color} onChange={(v) => updateStyle("outline_color", v)} />
                     <ColorField id="bgColor" label="Warna background" value={style.background_color} onChange={(v) => updateStyle("background_color", v)} />
                   </div>
@@ -720,8 +1020,9 @@ export default function ClipEditorPage() {
                     <p className="mt-1 text-xs text-muted-foreground">Disimpan di folder <code>output\</code>. Ekstensi otomatis <code>.mp4</code>; bila nama sudah ada, file baru diberi sufiks <code>-2</code>, <code>-3</code>, dst.</p>
                   </div>
                   {dirtyCaptions || dirtyStyle || trimDirty ? <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-300"><AlertTriangle size={14} className="mt-0.5 shrink-0" /> Ada perubahan editor yang belum disimpan. Render memakai data yang tersimpan di database.</p> : null}
-                  <div className="flex justify-end gap-2 border-t border-border pt-4">
+                  <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-4">
                     <Button type="button" variant="outline" onClick={() => setRenderModal(null)} disabled={rendering}>Batal</Button>
+                    <Button type="button" variant="outline" onClick={previewDraft} disabled={rendering} title="Draft cepat 480p, durasi maks RENDER_PREVIEW_SECONDS, output sementara di data/work/previews"><Film size={15} className="mr-2" />Draft Preview (480p)</Button>
                     <Button type="button" onClick={submitRender} disabled={rendering}>{rendering ? <Loader2 size={15} className="mr-2 animate-spin" /> : <Clapperboard size={15} className="mr-2" />}{rendering ? "Mengantrekan..." : "Mulai Render"}</Button>
                   </div>
                 </div>
@@ -734,16 +1035,31 @@ export default function ClipEditorPage() {
   );
 }
 
-function SubtitleOverlay({ caption, style, aspect, canvasW }: { caption: string; style: ClipStyle; aspect: string; canvasW: number }) {
+function SubtitleOverlay({ caption, style, aspect, canvasW, mode, time }: { caption: Caption; style: ClipStyle; aspect: string; canvasW: number; mode: string; time: number }) {
   const [targetW] = targetDimensions(aspect);
   const scale = canvasW / targetW;
   const fontSize = Math.max(9, style.font_size * scale);
   const outline = Math.max(0, style.outline_width * scale);
   const positionStyle: React.CSSProperties = style.position === "top" ? { top: `${style.margin_v}%` } : style.position === "bottom" ? { bottom: `${style.margin_v}%` } : { top: "50%", transform: "translateY(-50%)" };
   const background = style.background_opacity > 0 ? hexToRgba(style.background_color, style.background_opacity) : "transparent";
+  const words = caption.words || [];
+  const useWords = words.length > 0 && (mode === "word_highlight" || mode === "karaoke");
+  let content: React.ReactNode = style.uppercase ? caption.text.toUpperCase() : caption.text;
+  if (useWords) {
+    const fmt = (w: string) => (style.uppercase ? w.toUpperCase() : w);
+    if (mode === "karaoke") {
+      const spoken = words.filter((w) => w.start_time <= time + 0.01);
+      content = (spoken.length ? spoken : [words[0]]).map((w) => fmt(w.word)).join(" ");
+    } else {
+      content = words.map((w, i) => {
+        const active = time >= w.start_time - 0.01 && time < w.end_time + 0.01;
+        return <span key={i} style={{ color: active ? style.highlight_color : style.text_color }}>{fmt(w.word)}{i < words.length - 1 ? " " : ""}</span>;
+      });
+    }
+  }
   return (
     <div className="pointer-events-none absolute inset-x-0 z-10 flex justify-center px-[5%] text-center" style={positionStyle}>
-      <span style={{ fontFamily: `'${style.font_family}', sans-serif`, fontSize, fontWeight: style.bold ? 800 : 400, lineHeight: 1.2, textTransform: style.uppercase ? "uppercase" : "none", color: style.text_color, WebkitTextStrokeWidth: `${outline}px`, WebkitTextStrokeColor: style.outline_color, paintOrder: "stroke fill", backgroundColor: background, padding: background === "transparent" ? 0 : `${fontSize * 0.12}px ${fontSize * 0.3}px`, borderRadius: Math.max(3, fontSize * 0.16), textShadow: outline > 0 ? `0 ${outline * 0.6}px ${outline}px rgba(0,0,0,.45)` : undefined, overflowWrap: "anywhere" }}>{caption}</span>
+      <span style={{ fontFamily: `'${style.font_family}', sans-serif`, fontSize, fontWeight: style.bold ? 800 : 400, lineHeight: 1.2, textTransform: useWords || style.uppercase ? "uppercase" : "none", color: style.text_color, WebkitTextStrokeWidth: `${outline}px`, WebkitTextStrokeColor: style.outline_color, paintOrder: "stroke fill", backgroundColor: background, padding: background === "transparent" ? 0 : `${fontSize * 0.12}px ${fontSize * 0.3}px`, borderRadius: Math.max(3, fontSize * 0.16), textShadow: outline > 0 ? `0 ${outline * 0.6}px ${outline}px rgba(0,0,0,.45)` : undefined, overflowWrap: "anywhere" }}>{content}</span>
     </div>
   );
 }

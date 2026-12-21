@@ -98,6 +98,14 @@ class Settings(BaseSettings):
     rotate_token_on_start: bool = False
     backup_keep: int = 10
 
+    # ---- Pro Editor & Smart Captions (PHASE 8) -----------------------------
+    ai_fallback_enabled: bool = False
+    ai_fallback_provider: str = "ollama"
+    render_preview_seconds: int = 5
+    render_preview_ttl_hours: int = 24
+    timeline_frames_max: int = 16
+    waveform_peaks: int = 400
+
     @property
     def project_root(self) -> Path:
         return Path(__file__).resolve().parents[3]

@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import shutil
@@ -104,14 +104,14 @@ def test_alembic_fresh_db_creates_all_tables(tmp_path, monkeypatch):
     finally:
         connection.close()
     assert {"projects", "source_videos", "transcripts", "transcript_segments", "clip_candidates", "clips", "clip_captions", "render_jobs", "render_outputs", "ai_settings", "local_preferences", "alembic_version"} <= tables
-    assert versions == ["0002_clip_fill_mode"]
+    assert versions == ["0003_phase8_pro_editor"]
     assert "fill_mode" in clip_columns and "crop_data" in clip_columns
     db_module.dispose_db()
     get_settings.cache_clear()
 
 
 def test_alembic_stamps_legacy_db_and_adds_fill_mode(tmp_path, monkeypatch):
-    """Database pra-Alembic (tanpa alembic_version, tanpa fill_mode) → stamp baseline lalu upgrade."""
+    """Database pra-Alembic (tanpa alembic_version, tanpa fill_mode) â†’ stamp baseline lalu upgrade."""
     from alembic import command
     from alembic.config import Config
 
@@ -145,7 +145,7 @@ def test_alembic_stamps_legacy_db_and_adds_fill_mode(tmp_path, monkeypatch):
         project_names = [row[0] for row in connection.execute("SELECT name FROM projects")]
     finally:
         connection.close()
-    assert versions == ["0002_clip_fill_mode"]
+    assert versions == ["0003_phase8_pro_editor"]
     assert "fill_mode" in clip_columns
     assert project_names == ["Legacy"]  # data lama tidak hilang
     db_module.dispose_db()
@@ -274,7 +274,7 @@ def test_backup_and_restore_roundtrip(client, auth_headers):
     with zipfile.ZipFile(archive) as zf:
         assert {"aiclip.db", "manifest.json"} <= set(zf.namelist())
         manifest = json.loads(zf.read("manifest.json"))
-        assert manifest["counts"]["projects"] == 1 and manifest["schema_revision"] == "0002_clip_fill_mode"
+        assert manifest["counts"]["projects"] == 1 and manifest["schema_revision"] == "0003_phase8_pro_editor"
 
     second = client.post("/api/projects", json={"name": "Setelah Backup"}, headers=auth_headers).json()
     assert {first["id"], second["id"]} <= set(_zip_project_ids(settings.db_path))
@@ -304,7 +304,7 @@ def test_restore_rejects_corrupt_archive_and_active_jobs(client, auth_headers):
     response = client.post(f"/api/storage/backups/{corrupt.name}/restore", headers=auth_headers)
     assert response.status_code == 422 and response.json()["error"]["code"] == "INVALID_BACKUP"
 
-    # Zip tanpa aiclip.db → ditolak
+    # Zip tanpa aiclip.db â†’ ditolak
     empty_zip = settings.backups_path / "aiclip-backup-20260101-000001.zip"
     with zipfile.ZipFile(empty_zip, "w") as zf:
         zf.writestr("readme.txt", "kosong")

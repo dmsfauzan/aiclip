@@ -5,8 +5,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.clips.schemas import DEFAULT_CAPTION_STYLE
-from app.core.errors import AppError
-from app.storage.models import Clip, ClipCaption, SourceVideo, iso_utc
+from app.core.errors import AppError, ConflictError
+from app.storage.models import CaptionTemplate, Clip, ClipCaption, ClipCaptionWord, SourceVideo, iso_utc
 
 
 def caption_to_dict(caption: ClipCaption) -> dict:
@@ -16,7 +16,44 @@ def caption_to_dict(caption: ClipCaption) -> dict:
         "end_time": caption.end_time,
         "text": caption.text,
         "edited": bool(caption.edited),
+        "words": [
+            {"start_time": w.start_time, "end_time": w.end_time, "word": w.word, "highlight_group": w.highlight_group}
+            for w in (getattr(caption, "words", []) or [])
+        ],
     }
+
+
+def template_to_dict(template: CaptionTemplate) -> dict:
+    style = dict(DEFAULT_CAPTION_STYLE)
+    if isinstance(template.style_json, dict):
+        style.update({k: v for k, v in template.style_json.items() if k in DEFAULT_CAPTION_STYLE})
+    return {
+        "id": template.id,
+        "name": template.name,
+        "mode": template.mode,
+        "style": style,
+        "is_builtin": bool(template.is_builtin),
+        "created_at": iso_utc(template.created_at),
+        "updated_at": iso_utc(template.updated_at),
+    }
+
+
+def list_templates(session: Session) -> list[CaptionTemplate]:
+    return list(session.scalars(select(CaptionTemplate).order_by(CaptionTemplate.is_builtin.desc(), CaptionTemplate.created_at.asc())).all())
+
+
+def get_template_or_404(session: Session, template_id: str) -> CaptionTemplate:
+    template = session.get(CaptionTemplate, template_id)
+    if template is None:
+        raise AppError("CAPTION_TEMPLATE_NOT_FOUND", "Template caption tidak ditemukan.", 404)
+    return template
+
+
+def delete_template(session: Session, template_id: str) -> None:
+    template = get_template_or_404(session, template_id)
+    if template.is_builtin:
+        raise ConflictError("TEMPLATE_BUILTIN", "Template bawaan tidak dapat dihapus.")
+    session.delete(template)
 
 
 def merged_style(clip: Clip) -> dict:
@@ -39,6 +76,8 @@ def clip_summary(clip: Clip) -> dict:
         "aspect_ratio": clip.aspect_ratio,
         "crop_mode": clip.crop_mode,
         "fill_mode": getattr(clip, "fill_mode", "crop"),
+        "caption_mode": getattr(clip, "caption_mode", "normal") or "normal",
+        "caption_template_id": getattr(clip, "caption_template_id", None),
         "status": clip.status,
         "caption_count": len(clip.captions) if "captions" in clip.__dict__ else 0,
         "has_crop_plan": bool(clip.crop_data),
@@ -76,7 +115,7 @@ def get_source_video(session: Session, video_id: str) -> SourceVideo:
 
 def get_clip_or_404(session: Session, clip_id: str) -> Clip:
     clip = session.scalars(
-        select(Clip).options(selectinload(Clip.captions)).where(Clip.id == clip_id)
+        select(Clip).options(selectinload(Clip.captions).selectinload(ClipCaption.words)).where(Clip.id == clip_id)
     ).first()
     if clip is None:
         raise AppError("CLIP_NOT_FOUND", "Clip tidak ditemukan.", 404)
@@ -92,5 +131,11 @@ def list_clips(session: Session, *, project_id: str | None = None, video_id: str
     return list(session.scalars(statement).all())
 
 
-def make_caption(clip_id: str, order: int, start_time: float, end_time: float, text: str, edited: bool = False) -> ClipCaption:
-    return ClipCaption(clip_id=clip_id, sort_order=order, start_time=round(float(start_time), 3), end_time=round(float(end_time), 3), text=text, edited=edited)
+def make_caption(clip_id: str, order: int, start_time: float, end_time: float, text: str, edited: bool = False, words: list[dict] | None = None) -> ClipCaption:
+    caption = ClipCaption(clip_id=clip_id, sort_order=order, start_time=round(float(start_time), 3), end_time=round(float(end_time), 3), text=text, edited=edited)
+    for index, word in enumerate(words or []):
+        caption.words.append(ClipCaptionWord(
+            word_index=index, start_time=round(float(word["start_time"]), 3), end_time=round(float(word["end_time"]), 3),
+            word=str(word["word"])[:128], highlight_group=int(word.get("highlight_group", 0) or 0),
+        ))
+    return caption

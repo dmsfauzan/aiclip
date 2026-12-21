@@ -213,12 +213,13 @@ export default function RenderQueuePage() {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge tone={STATUS_TONE[job.status] ?? "neutral"}>{STATUS_LABEL[job.status] ?? job.status}</Badge>
+                      {job.preview_only && <Badge tone="accent">Draft Preview · 480p</Badge>}
                       <h3 className="font-semibold">{job.clip_title || "Clip"}</h3>
                       {job.project_name && <span className="text-xs text-muted-foreground">· {job.project_name}</span>}
                       {job.batch_id && <Badge>batch</Badge>}
                     </div>
                     <p className="mt-1 break-all text-sm text-muted-foreground"><Film size={13} className="mr-1 inline" />{job.output_filename} · {presetLabel(job.preset)} {presetDims(job.preset)}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">Dibuat {formatDate(job.created_at)}{job.finished_at ? ` · selesai ${formatDate(job.finished_at)}` : ""}{job.status === "pending" && job.queue_position ? ` · posisi antrean #${job.queue_position}` : ""}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">Dibuat {formatDate(job.created_at)}{job.finished_at ? ` · selesai ${formatDate(job.finished_at)}` : ""}{job.status === "pending" && job.queue_position ? ` · posisi antrean #${job.queue_position}` : ""}{(job.status === "pending" || job.status === "processing") && job.estimated_seconds ? ` · estimasi ±${Math.round(job.estimated_seconds)} dtk` : ""}{job.status === "completed" && job.render_speed ? ` · kecepatan ${job.render_speed.toFixed(2)}× realtime` : ""}</p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {active && <Button variant="outline" onClick={() => onCancel(job)} disabled={busy === `cancel-${job.id}`}>{busy === `cancel-${job.id}` ? <Loader2 size={14} className="mr-2 animate-spin" /> : <X size={14} className="mr-2" />}Batalkan</Button>}

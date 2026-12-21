@@ -132,6 +132,28 @@ class TranscriptSegment(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False)
 
     transcript: Mapped["Transcript"] = relationship(back_populates="segments")
+    words: Mapped[list["TranscriptWord"]] = relationship(
+        back_populates="segment", cascade="all, delete-orphan", order_by="TranscriptWord.word_index"
+    )
+
+
+class TranscriptWord(Base):
+    """Timestamp per kata dari Faster-Whisper (word_timestamps=True)."""
+
+    __tablename__ = "transcript_words"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    transcript_segment_id: Mapped[str] = mapped_column(
+        ForeignKey("transcript_segments.id", ondelete="CASCADE"), index=True
+    )
+    word_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    start_time: Mapped[float] = mapped_column(Float, nullable=False)
+    end_time: Mapped[float] = mapped_column(Float, nullable=False)
+    word: Mapped[str] = mapped_column(String(128), nullable=False)
+    probability: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    segment: Mapped["TranscriptSegment"] = relationship(back_populates="words")
 
 
 class ClipCandidate(Base):
@@ -179,6 +201,8 @@ class Clip(Base):
     aspect_ratio: Mapped[str] = mapped_column(String(16), nullable=False, default="9:16")
     crop_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="center")
     fill_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="crop")
+    caption_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="normal")
+    caption_template_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     caption_style: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     crop_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     crop_analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -204,6 +228,37 @@ class ClipCaption(Base):
     edited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     clip: Mapped["Clip"] = relationship(back_populates="captions")
+    words: Mapped[list["ClipCaptionWord"]] = relationship(
+        back_populates="caption", cascade="all, delete-orphan", order_by="ClipCaptionWord.word_index"
+    )
+
+
+class ClipCaptionWord(Base):
+    """Kata di dalam caption klip (waktu relatif terhadap awal klip)."""
+
+    __tablename__ = "clip_caption_words"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    clip_caption_id: Mapped[str] = mapped_column(ForeignKey("clip_captions.id", ondelete="CASCADE"), index=True)
+    word_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    start_time: Mapped[float] = mapped_column(Float, nullable=False)
+    end_time: Mapped[float] = mapped_column(Float, nullable=False)
+    word: Mapped[str] = mapped_column(String(128), nullable=False)
+    highlight_group: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    caption: Mapped["ClipCaption"] = relationship(back_populates="words")
+
+
+class CaptionTemplate(Base):
+    __tablename__ = "caption_templates"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    mode: Mapped[str] = mapped_column(String(24), nullable=False, default="normal")
+    style_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    is_builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
 class RenderJob(Base):
@@ -219,6 +274,11 @@ class RenderJob(Base):
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     message: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    render_speed: Mapped[float | None] = mapped_column(Float, nullable=True)
+    estimated_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    estimated_output_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    preview_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    preview_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

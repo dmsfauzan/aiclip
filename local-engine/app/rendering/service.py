@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import shutil
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import select
@@ -94,12 +94,31 @@ def ensure_render_space(durations: list[float]) -> None:
     ensure_free_space(total, path=settings.output_path, reserve_mb=settings.disk_reserve_mb)
 
 
-def _insert_job(session: Session, jobs: JobRegistry, queue: RenderQueue | None, clip: Clip, preset_key: str, filename: str, batch_id: str | None) -> str:
+def estimate_render_seconds(session: Session, preset_key: str, duration: float) -> float:
+    """Estimasi durasi render berdasarkan kecepatan historis (x realtime) atau default 0.6x."""
+    speeds = [float(s) for s in session.scalars(
+        select(RenderJob.render_speed).where(
+            RenderJob.render_speed.is_not(None), RenderJob.status == "completed", RenderJob.preview_only == False,  # noqa: E712
+            RenderJob.preset == preset_key,
+        ).order_by(RenderJob.finished_at.desc()).limit(20)
+    ).all() if s and s > 0]
+    average_speed = (sum(speeds) / len(speeds)) if speeds else 0.6
+    return round(max(1.0, float(duration)) / max(0.05, average_speed), 1)
+
+
+def _insert_job(session: Session, jobs: JobRegistry, queue: RenderQueue | None, clip: Clip, preset_key: str, filename: str, batch_id: str | None, *, preview_only: bool = False) -> str:
+    settings = get_settings()
     job_id = uuid.uuid4().hex
-    jobs.create("render", "Menunggu antrean render", job_id=job_id)
+    duration = min(float(clip.duration), float(settings.render_preview_seconds)) if preview_only else float(clip.duration)
+    jobs.create("render", "Menunggu antrean preview" if preview_only else "Menunggu antrean render", job_id=job_id)
+    expires = datetime.now(timezone.utc) + timedelta(hours=settings.render_preview_ttl_hours) if preview_only else None
     row = RenderJob(
         id=job_id, clip_id=clip.id, status="pending", progress=0.0, preset=preset_key,
-        output_filename=filename, batch_id=batch_id, message="Menunggu antrean render",
+        output_filename=filename, batch_id=batch_id,
+        message="Menunggu antrean preview" if preview_only else "Menunggu antrean render",
+        preview_only=preview_only, preview_expires_at=expires,
+        estimated_seconds=estimate_render_seconds(session, preset_key, duration),
+        estimated_output_bytes=estimate_output_bytes(duration),
     )
     session.add(row)
     session.commit()
@@ -113,6 +132,90 @@ def create_render_job(session: Session, jobs: JobRegistry, queue: RenderQueue | 
     ensure_render_space([clip.duration])
     job_id = _insert_job(session, jobs, queue, clip, resolved_preset, resolved_name, None)
     return _job_detail(session, queue, job_id)
+
+
+def create_preview_job(session: Session, jobs: JobRegistry, queue: RenderQueue | None, clip_id: str, preset_key: str | None = None) -> dict:
+    """Draft preview cepat: resolusi 480p, durasi min(clip, RENDER_PREVIEW_SECONDS), output di data/work/previews."""
+    settings = get_settings()
+    clip = get_clip_or_404(session, clip_id)
+    video = get_source_video(session, clip.source_video_id)
+    if not video.width or not video.height:
+        raise ValidationAppError("INVALID_SOURCE_SIZE", "Resolusi video sumber tidak diketahui; impor ulang video.")
+    if not clip.duration or clip.duration <= 0:
+        raise ValidationAppError("INVALID_CLIP_RANGE", "Durasi clip tidak valid.")
+    preset = resolve_preset(clip.aspect_ratio, preset_key)
+    preview_seconds = min(float(clip.duration), float(max(1, settings.render_preview_seconds)))
+    cleanup_expired_previews(session)
+    filename = f"{slugify(clip.title, 'clip')}-preview.mp4"
+    job_id = uuid.uuid4().hex
+    jobs.create("render", "Menunggu antrean preview", job_id=job_id)
+    expires = datetime.now(timezone.utc) + timedelta(hours=settings.render_preview_ttl_hours)
+    row = RenderJob(
+        id=job_id, clip_id=clip.id, status="pending", progress=0.0, preset=preset.key, output_filename=filename,
+        message="Menunggu antrean preview", preview_only=True, preview_expires_at=expires,
+        estimated_seconds=estimate_render_seconds(session, preset.key, preview_seconds),
+        estimated_output_bytes=estimate_output_bytes(preview_seconds),
+    )
+    session.add(row)
+    session.commit()
+    if queue is not None:
+        queue.enqueue(job_id)
+    return _job_detail(session, queue, job_id)
+
+
+def cleanup_expired_previews(session: Session | None = None) -> int:
+    """Hapus job preview yang melewati TTL beserta file preview-nya."""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+
+    def _run(db: Session) -> int:
+        rows = db.scalars(
+            select(RenderJob).options(selectinload(RenderJob.outputs)).where(
+                RenderJob.preview_only == True,  # noqa: E712
+                RenderJob.preview_expires_at.is_not(None),
+                RenderJob.preview_expires_at < now,
+            )
+        ).all()
+        removed = 0
+        for row in rows:
+            for output in row.outputs:
+                try:
+                    path = validate_managed_path(output.file_path, must_exist=False)
+                    if path.is_file():
+                        path.unlink()
+                except (OSError, AppError):
+                    pass
+            preview_dir = settings.data_path / "work" / "previews" / row.id
+            shutil.rmtree(preview_dir, ignore_errors=True)
+            db.delete(row)
+            removed += 1
+        if removed:
+            db.commit()
+        return removed
+
+    if session is not None:
+        return _run(session)
+    with session_scope() as db:
+        return _run(db)
+
+
+def delete_preview_job(session: Session, render_job_id: str) -> None:
+    row = get_render_job_or_404(session, render_job_id)
+    if not row.preview_only:
+        raise ValidationAppError("NOT_A_PREVIEW", "Job ini bukan preview render.")
+    if row.status in ACTIVE_STATUSES:
+        raise ConflictError("RENDER_JOB_ACTIVE", "Preview masih berjalan. Batalkan terlebih dahulu.")
+    settings = get_settings()
+    for output in row.outputs:
+        try:
+            path = validate_managed_path(output.file_path, must_exist=False)
+            if path.is_file():
+                path.unlink()
+        except (OSError, AppError):
+            pass
+    shutil.rmtree(settings.data_path / "work" / "previews" / row.id, ignore_errors=True)
+    session.delete(row)
+    session.commit()
 
 
 def create_batch(session: Session, jobs: JobRegistry, queue: RenderQueue | None, items: list[dict]) -> dict:
@@ -215,4 +318,8 @@ def recover_stale_render_jobs() -> int:
             recovered += 1
     if recovered:
         logger.info("Recovery render: %s job ditandai gagal (engine restart)", recovered)
+    try:
+        cleanup_expired_previews()
+    except Exception:  # pragma: no cover - cleanup tidak boleh menggagalkan startup
+        logger.exception("Gagal membersihkan preview kedaluwarsa")
     return recovered

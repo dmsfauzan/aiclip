@@ -13,6 +13,8 @@ FillMode = Literal["crop", "blur"]
 
 ALLOWED_FONTS = ["Arial", "Impact", "Segoe UI", "Verdana", "Tahoma", "Georgia", "Trebuchet MS"]
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+CaptionMode = Literal["normal", "word_highlight", "karaoke", "sentence", "speaker"]
+CAPTION_MODES = ["normal", "word_highlight", "karaoke", "sentence", "speaker"]
 
 DEFAULT_CAPTION_STYLE: dict = {
     "font_family": "Arial",
@@ -20,6 +22,7 @@ DEFAULT_CAPTION_STYLE: dict = {
     "bold": True,
     "uppercase": False,
     "text_color": "#FFFFFF",
+    "highlight_color": "#FFE600",
     "outline_color": "#000000",
     "outline_width": 3,
     "background_color": "#000000",
@@ -35,6 +38,7 @@ class CaptionStyle(BaseModel):
     bold: bool = True
     uppercase: bool = False
     text_color: str = "#FFFFFF"
+    highlight_color: str = "#FFE600"
     outline_color: str = "#000000"
     outline_width: int = Field(default=3, ge=0, le=10)
     background_color: str = "#000000"
@@ -49,7 +53,7 @@ class CaptionStyle(BaseModel):
             raise ValueError(f"Font tidak didukung. Pilihan: {', '.join(ALLOWED_FONTS)}.")
         return value
 
-    @field_validator("text_color", "outline_color", "background_color")
+    @field_validator("text_color", "highlight_color", "outline_color", "background_color")
     @classmethod
     def check_hex(cls, value: str) -> str:
         value = value.strip()
@@ -73,6 +77,8 @@ class ClipUpdate(BaseModel):
     caption_style: CaptionStyle | None = None
     crop_mode: CropMode | None = None
     fill_mode: FillMode | None = None
+    caption_mode: CaptionMode | None = None
+    caption_template_id: str | None = Field(default=None, max_length=32)
 
     @field_validator("title")
     @classmethod
@@ -101,3 +107,41 @@ class CaptionItem(BaseModel):
 
 class CaptionsReplace(BaseModel):
     items: list[CaptionItem] = Field(default_factory=list, max_length=500)
+
+
+class CaptionSplitRequest(BaseModel):
+    split_time: float = Field(gt=0)
+
+
+class CaptionMergeRequest(BaseModel):
+    caption_ids: list[str] = Field(min_length=2, max_length=2)
+
+
+class CaptionTemplateCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    mode: CaptionMode = "normal"
+    style: CaptionStyle = Field(default_factory=CaptionStyle)
+
+    @field_validator("name")
+    @classmethod
+    def strip_template_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Nama template tidak boleh kosong.")
+        return value
+
+
+class CaptionTemplateUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    mode: CaptionMode | None = None
+    style: CaptionStyle | None = None
+
+    @field_validator("name")
+    @classmethod
+    def strip_template_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Nama template tidak boleh kosong.")
+        return value

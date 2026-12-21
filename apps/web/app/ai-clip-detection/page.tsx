@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/app-store";
 import {
   cancelJob, createClipFromCandidate, deleteCandidate, detectClipCandidates, getClipCandidates, getJob, getVideos,
-  SourceVideo, ClipCandidate, DetectionOptions, detectOptions, videoAssetUrl,
+  SourceVideo, ClipCandidate, DetectionOptions, detectOptions, startAutoPipeline, videoAssetUrl,
 } from "@/lib/engine";
 
 function timecode(seconds: number) {
@@ -85,6 +85,27 @@ export default function AICLIPDetectionPage() {
     finally { setBusy(false); }
   }
   async function cancelDetection() { if (job && active) { try { await cancelJob(job.id); } catch (e) { setError(e instanceof Error ? e.message : "Gagal membatalkan."); } } }
+  async function runAutoPipeline() {
+    if (!videoId || !selectedVideo) return;
+    if (!window.confirm("Jalankan Auto Pipeline?\n\n1) Transkripsi (jika belum ada) → 2) Deteksi klip AI → 3) Buat 3 clip draft dari kandidat teratas.\n\nProses bisa memakan waktu beberapa menit.")) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const started = await startAutoPipeline(videoId, {
+        target_duration_preset: preset, custom_min_seconds: preset === "custom" ? Number(customMin) : undefined,
+        custom_max_seconds: preset === "custom" ? Number(customMax) : undefined, max_candidates: maxCandidates, create_top_clips: 3,
+      });
+      setNotice(started.needs_transcription ? "Auto pipeline dimulai: transkripsi → deteksi → buat clip..." : "Auto pipeline dimulai: transkrip sudah ada, langsung deteksi → buat clip...");
+      const finished = await followJob(started.job_id);
+      if (!finished) return;
+      if (finished.status === "completed") {
+        const result = finished.result || {};
+        setNotice(`Auto pipeline selesai: ${result.candidates ?? 0} kandidat, ${result.clip_ids?.length ?? 0} clip draft dibuat${result.transcribed ? " (transkripsi otomatis)" : ""}. Buka Clip Editor untuk mengedit clip.`);
+        setCandidates((await getClipCandidates(videoId)).items);
+      } else if (finished.status === "cancelled") setNotice("Auto pipeline dibatalkan.");
+      else setError(finished.error?.message || "Auto pipeline gagal.");
+    } catch (e) { setError(e instanceof Error ? e.message : "Auto pipeline gagal dimulai."); }
+    finally { setBusy(false); }
+  }
   function playCandidate(candidate: ClipCandidate) {
     setPreview(candidate);
     window.setTimeout(() => { if (videoRef.current) { videoRef.current.currentTime = candidate.start_time; videoRef.current.play().catch(() => undefined); } }, 150);
@@ -100,7 +121,7 @@ export default function AICLIPDetectionPage() {
     <SectionTitle eyebrow="Phase 4 · Contextual AI" title="AI Clip Detection" description="Temukan momen terbaik dari transkrip menggunakan analisis sliding window. Score adalah estimasi kualitas, bukan jaminan viral." action={<Button variant="outline" onClick={() => videoId && getClipCandidates(videoId).then(({ items }) => setCandidates(items))}><RefreshCw size={15} className="mr-2" /> Muat ulang</Button>} />
     {!engine && <Card className="mb-5 border-amber-500/30 bg-amber-500/5 p-4 text-sm text-amber-300">Local Engine belum terhubung. Jalankan scripts\dev.ps1.</Card>}
     {error && <div className="mb-4 flex gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300"><CircleAlert size={16} /> {error}</div>}
-    {notice && <div className="mb-4 flex gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300"><CheckCircle2 size={16} /> {notice}</div>}
+    {notice && <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300"><CheckCircle2 size={16} /> <span className="flex-1">{notice}</span>{notice.includes("Auto pipeline selesai") && <a href="/clip-editor" className="font-medium underline">Buka Clip Editor</a>}</div>}
 
     <Card className="mb-6 p-5">
       <div className="grid gap-4 lg:grid-cols-[1fr_1.4fr]">
@@ -112,7 +133,7 @@ export default function AICLIPDetectionPage() {
         <p className="mb-3 text-xs font-semibold uppercase tracking-[.16em] text-muted-foreground">Target durasi klip</p>
         <div className="grid gap-2 sm:grid-cols-4">{(options?.presets ?? [{ key: "15-30", label: "15–30 detik" }, { key: "30-60", label: "30–60 detik" }, { key: "60-90", label: "60–90 detik" }, { key: "custom", label: "Custom" }]).map((item: any) => <button key={item.key} type="button" disabled={busy} onClick={() => setPreset(item.key)} className={cn("rounded-lg border p-3 text-left text-sm transition", preset === item.key ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground hover:bg-muted")}><span className="font-medium">{item.label}</span>{item.target_min && <span className="mt-1 block text-xs opacity-70">{item.target_min}–{item.target_max} detik</span>}</button>)}</div>
         {preset === "custom" && <div className="mt-3 grid max-w-sm grid-cols-2 gap-3"><Field label="Minimum (detik)" htmlFor="min"><Input id="min" type="number" min={5} max={600} value={customMin} onChange={(e) => setCustomMin(e.target.value)} /></Field><Field label="Maksimum (detik)" htmlFor="max"><Input id="max" type="number" min={5} max={600} value={customMax} onChange={(e) => setCustomMax(e.target.value)} /></Field></div>}
-        <div className="mt-4 flex flex-wrap items-end gap-4"><Field label="Maks. kandidat" htmlFor="count"><Input id="count" type="number" min={3} max={15} value={maxCandidates} onChange={(e) => setMaxCandidates(Number(e.target.value))} className="w-28" /></Field><div className="flex items-center gap-3"><Button onClick={startDetection} disabled={busy || !videoId || !hasTranscript || !options?.provider?.available}>{active ? <Loader2 size={15} className="mr-2 animate-spin" /> : <Sparkles size={15} className="mr-2" />}{active ? "Menganalisis..." : "Deteksi Klip dengan AI"}</Button>{active && <Button variant="outline" onClick={cancelDetection}><X size={14} className="mr-2" /> Batalkan</Button>}</div></div>
+        <div className="mt-4 flex flex-wrap items-end gap-4"><Field label="Maks. kandidat" htmlFor="count"><Input id="count" type="number" min={3} max={15} value={maxCandidates} onChange={(e) => setMaxCandidates(Number(e.target.value))} className="w-28" /></Field><div className="flex items-center gap-3"><Button onClick={startDetection} disabled={busy || !videoId || !hasTranscript || !options?.provider?.available}>{active ? <Loader2 size={15} className="mr-2 animate-spin" /> : <Sparkles size={15} className="mr-2" />}{active ? "Menganalisis..." : "Deteksi Klip dengan AI"}</Button><Button type="button" variant="outline" onClick={runAutoPipeline} disabled={busy || !videoId || selectedVideo?.status !== "ready" || selectedVideo?.audio_status !== "ready"} title="Transkripsi (jika perlu) → deteksi AI → buat 3 clip draft">{busy ? <Loader2 size={15} className="mr-2 animate-spin" /> : <Sparkles size={15} className="mr-2" />}Auto Pipeline → 3 Clip</Button>{active && <Button variant="outline" onClick={cancelDetection}><X size={14} className="mr-2" /> Batalkan</Button>}</div></div>
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3 text-xs text-muted-foreground"><Badge tone={options?.provider?.available ? "success" : "warning"}>{options?.provider?.provider ?? "AI"} · {options?.provider?.model || "model belum diatur"}</Badge><span>{options?.provider?.message || "Memuat status provider..."}</span><a href="/ai-settings" className="text-primary hover:underline">AI Settings <ExternalLink className="inline" size={11} /></a></div>
     </Card>

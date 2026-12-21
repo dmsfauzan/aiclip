@@ -1,11 +1,20 @@
 """REST API PHASE 5: Clip Editor, caption, style, smart crop."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, File, Response, UploadFile
 from sqlalchemy.orm import Session
 
 from app.clips import service
-from app.clips.schemas import CaptionsReplace, ClipCreate, ClipUpdate
+from app.clips.schemas import (
+    CAPTION_MODES,
+    CaptionMergeRequest,
+    CaptionSplitRequest,
+    CaptionsReplace,
+    CaptionTemplateCreate,
+    CaptionTemplateUpdate,
+    ClipCreate,
+    ClipUpdate,
+)
 from app.storage.db import db_dependency
 
 router = APIRouter(tags=["clips"])
@@ -39,6 +48,56 @@ def patch_clip(clip_id: str, payload: ClipUpdate, session: Session = Depends(db_
 @router.delete("/clips/{clip_id}", status_code=204)
 def remove_clip(clip_id: str, session: Session = Depends(db_dependency)) -> Response:
     service.delete_clip(session, clip_id)
+    return Response(status_code=204)
+
+
+# ------------------------------------------------------------------ PHASE 8: split/merge, import/export, templates
+
+
+@router.post("/clips/{clip_id}/captions/{caption_id}/split")
+def post_split_caption(clip_id: str, caption_id: str, payload: CaptionSplitRequest, session: Session = Depends(db_dependency)) -> dict:
+    return service.split_caption(session, clip_id, caption_id, payload.split_time)
+
+
+@router.post("/clips/{clip_id}/captions/merge")
+def post_merge_captions(clip_id: str, payload: CaptionMergeRequest, session: Session = Depends(db_dependency)) -> dict:
+    return service.merge_captions(session, clip_id, payload.caption_ids)
+
+
+@router.get("/clips/{clip_id}/captions/export")
+def get_export_captions(clip_id: str, format: str = "srt", session: Session = Depends(db_dependency)) -> Response:
+    filename, content, media_type = service.export_captions(session, clip_id, format)
+    return Response(content=content, media_type=media_type, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.post("/clips/{clip_id}/captions/import")
+async def post_import_captions(
+    clip_id: str, file: UploadFile = File(...), mode: str = "replace", apply: bool = False,
+    session: Session = Depends(db_dependency),
+) -> dict:
+    raw = await file.read(2 * 1024 * 1024 + 1)
+    await file.close()
+    return service.import_captions(session, clip_id, raw, file.filename, mode=mode, apply=apply)
+
+
+@router.get("/caption-templates")
+def get_caption_templates(session: Session = Depends(db_dependency)) -> dict:
+    return {"items": service.list_caption_templates(session), "modes": list(CAPTION_MODES)}
+
+
+@router.post("/caption-templates", status_code=201)
+def post_caption_template(payload: CaptionTemplateCreate, session: Session = Depends(db_dependency)) -> dict:
+    return service.create_caption_template(session, payload)
+
+
+@router.patch("/caption-templates/{template_id}")
+def patch_caption_template(template_id: str, payload: CaptionTemplateUpdate, session: Session = Depends(db_dependency)) -> dict:
+    return service.update_caption_template(session, template_id, payload)
+
+
+@router.delete("/caption-templates/{template_id}", status_code=204)
+def delete_caption_template(template_id: str, session: Session = Depends(db_dependency)) -> Response:
+    service.delete_caption_template(session, template_id)
     return Response(status_code=204)
 
 

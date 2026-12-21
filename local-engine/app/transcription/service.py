@@ -19,7 +19,7 @@ from app.core.jobs import JobRegistry
 from app.core.logging import get_logger
 from app.core.paths import validate_managed_path
 from app.storage.db import session_scope
-from app.storage.models import SourceVideo, Transcript, TranscriptSegment, iso_utc
+from app.storage.models import SourceVideo, Transcript, TranscriptSegment, TranscriptWord, iso_utc
 
 logger = get_logger(__name__)
 
@@ -134,26 +134,44 @@ def run_transcription(video_id: str, model_name: str, language: str | None, jobs
             language=language if language and language != "auto" else None,
             beam_size=settings.whisper_beam_size,
             vad_filter=settings.whisper_vad_filter,
+            word_timestamps=True,
         )
         detected_language = getattr(info, "language", None) or language
         probability = float(getattr(info, "language_probability", 0.0) or 0.0)
         audio_duration = float(getattr(info, "duration", 0.0) or duration or 0.0)
 
         rows: list[TranscriptSegment] = []
+        word_count = 0
         for segment in segment_iter:
             if jobs.is_cancelled(job_id):
                 raise AppError("TRANSCRIPTION_CANCELLED", "Transkripsi dibatalkan.", 499)
             text = (segment.text or "").strip()
             if text:
-                rows.append(
-                    TranscriptSegment(
-                        transcript_id=transcript_id,
-                        segment_index=len(rows),
-                        start_time=round(float(segment.start), 3),
-                        end_time=round(float(segment.end), 3),
-                        text=text,
-                    )
+                row = TranscriptSegment(
+                    transcript_id=transcript_id,
+                    segment_index=len(rows),
+                    start_time=round(float(segment.start), 3),
+                    end_time=round(float(segment.end), 3),
+                    text=text,
                 )
+                word_index = 0
+                for raw_word in getattr(segment, "words", None) or []:
+                    word_text = (getattr(raw_word, "word", "") or "").strip()
+                    if not word_text:
+                        continue
+                    word_start = float(getattr(raw_word, "start", row.start_time) or row.start_time)
+                    word_end = float(getattr(raw_word, "end", row.end_time) or row.end_time)
+                    if word_end < word_start:
+                        word_end = word_start
+                    word_probs = getattr(raw_word, "probability", None)
+                    row.words.append(TranscriptWord(
+                        word_index=word_index, word=word_text[:128],
+                        start_time=round(word_start, 3), end_time=round(word_end, 3),
+                        probability=round(float(word_probs), 4) if word_probs is not None else None,
+                    ))
+                    word_index += 1
+                    word_count += 1
+                rows.append(row)
             end = float(getattr(segment, "end", 0.0) or 0.0)
             ratio = min(1.0, end / audio_duration) if audio_duration else 0.0
             jobs.update_progress(job_id, min(97.0, 15.0 + ratio * 82.0), f"Transkripsi {_format_ts(end)} / {_format_ts(audio_duration)}")
@@ -174,8 +192,8 @@ def run_transcription(video_id: str, model_name: str, language: str | None, jobs
 
         jobs.complete(
             job_id,
-            {"transcript_id": transcript_id, "video_id": video_id, "segments": len(rows), "language": detected_language, "duration": audio_duration},
-            f"Transkripsi selesai — {len(rows)} segmen",
+            {"transcript_id": transcript_id, "video_id": video_id, "segments": len(rows), "words": word_count, "language": detected_language, "duration": audio_duration},
+            f"Transkripsi selesai — {len(rows)} segmen, {word_count} kata",
         )
         return transcript_id
     except AppError as exc:
@@ -211,6 +229,10 @@ def segment_to_dict(segment: TranscriptSegment) -> dict:
         "start_time": segment.start_time,
         "end_time": segment.end_time,
         "text": segment.text,
+        "words": [
+            {"id": word.id, "index": word.word_index, "start_time": word.start_time, "end_time": word.end_time, "word": word.word, "probability": word.probability}
+            for word in (getattr(segment, "words", []) or [])
+        ],
     }
 
 
@@ -230,20 +252,40 @@ def transcript_to_dict(transcript: Transcript, include_segments: bool = True) ->
         data["segments"] = [segment_to_dict(s) for s in transcript.segments]
         data["duration"] = transcript.segments[-1].end_time if transcript.segments else 0.0
         data["word_count"] = sum(len(s.text.split()) for s in transcript.segments)
+        data["word_timestamp_count"] = sum(len(getattr(s, "words", []) or []) for s in transcript.segments)
     return data
 
 
-def get_latest_transcript(session, video_id: str) -> dict | None:
-    transcript = session.scalars(
+def get_latest_transcript_row(session, video_id: str) -> Transcript | None:
+    return session.scalars(
         select(Transcript)
-        .options(selectinload(Transcript.segments))
+        .options(selectinload(Transcript.segments).selectinload(TranscriptSegment.words))
         .where(Transcript.source_video_id == video_id, Transcript.status == "completed")
         .order_by(Transcript.created_at.desc())
         .limit(1)
     ).first()
+
+
+def get_latest_transcript(session, video_id: str) -> dict | None:
+    transcript = get_latest_transcript_row(session, video_id)
     if transcript is None:
         return None
     return transcript_to_dict(transcript)
+
+
+def latest_words(session, video_id: str) -> list[dict]:
+    """Kata bertimestamp dari transkrip selesai terbaru (kosong bila transkrip lama tanpa word timestamps)."""
+    transcript = get_latest_transcript_row(session, video_id)
+    if transcript is None:
+        return []
+    result = []
+    for segment in transcript.segments:
+        for word in getattr(segment, "words", []) or []:
+            result.append({
+                "word": word.word, "start_time": word.start_time, "end_time": word.end_time,
+                "probability": word.probability, "segment_index": segment.segment_index,
+            })
+    return result
 
 
 def delete_transcript(session, transcript_id: str) -> None:

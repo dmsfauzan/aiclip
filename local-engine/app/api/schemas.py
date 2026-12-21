@@ -74,6 +74,20 @@ class RenderBatchRequest(BaseModel):
     items: list[RenderBatchItem] = Field(min_length=1, max_length=50)
 
 
+class PreviewRenderRequest(BaseModel):
+    preset: str | None = Field(default=None, max_length=32)
+
+
+class AutoPipelineRequest(BaseModel):
+    whisper_model: str | None = Field(default=None, max_length=32)
+    language: str | None = Field(default=None, max_length=16)
+    target_duration_preset: str = Field(default="30-60", max_length=16)
+    custom_min_seconds: float | None = Field(default=None, ge=1, le=600)
+    custom_max_seconds: float | None = Field(default=None, ge=1, le=600)
+    max_candidates: int | None = Field(default=None, ge=1, le=50)
+    create_top_clips: int | None = Field(default=None, ge=0, le=15)
+
+
 class PreferenceUpdate(BaseModel):
     
     key: str = Field(min_length=1, max_length=128)

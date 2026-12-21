@@ -84,29 +84,48 @@ def _snapshot(render_job_id: str) -> dict:
         x_expr = build_axis_expression(keys, "x", max(0, plan_w - crop_w))
         y_expr = build_axis_expression(keys, "y", max(0, plan_h - crop_h))
 
-        captions = [{"start_time": c.start_time, "end_time": c.end_time, "text": c.text} for c in sorted(clip.captions, key=lambda c: c.sort_order)]
+        captions = [
+            {
+                "start_time": c.start_time, "end_time": c.end_time, "text": c.text,
+                "words": [{"start_time": w.start_time, "end_time": w.end_time, "word": w.word} for w in (getattr(c, "words", []) or [])],
+            }
+            for c in sorted(clip.captions, key=lambda c: c.sort_order)
+        ]
         style = {**DEFAULT_CAPTION_STYLE, **(clip.caption_style or {})}
+        caption_mode = getattr(clip, "caption_mode", "normal") or "normal"
         source_path = validate_managed_path(video.stored_path, must_exist=True)
         duration = float(clip.duration or (clip.end_time - clip.start_time))
         start_time = float(clip.start_time)
         has_audio = bool(video.has_audio)
         fill_mode = getattr(clip, "fill_mode", "crop") or "crop"
         output_filename = job.output_filename
+        preview_only = bool(getattr(job, "preview_only", False))
+
+    effective_preset = preset
+    crf, x264_preset = int(settings.render_crf), settings.render_x264_preset
+    if preview_only:
+        preview_dims = {"9:16": (270, 480), "1:1": (480, 480), "16:9": (854, 480)}.get(preset.aspect_ratio, (270, 480))
+        from app.rendering.presets import Preset
+
+        effective_preset = Preset(key=f"preview_{preset.key}", label="Draft Preview", width=preview_dims[0], height=preview_dims[1], aspect_ratio=preset.aspect_ratio)
+        duration = max(0.5, min(duration, float(settings.render_preview_seconds)))
+        crf, x264_preset = 30, "ultrafast"
+        output_filename = f"preview-{output_filename}"
 
     workdir = settings.data_path / "work" / "render" / render_job_id
     if workdir.exists():
         shutil.rmtree(workdir, ignore_errors=True)
     workdir.mkdir(parents=True, exist_ok=True)
     ass_filename = "captions.ass"
-    (workdir / ass_filename).write_text(build_ass(captions, style, preset.width, preset.height), encoding="utf-8")
+    (workdir / ass_filename).write_text(build_ass(captions, style, effective_preset.width, effective_preset.height, caption_mode=caption_mode), encoding="utf-8")
 
     spec = RenderSpec(
         source_path=Path(source_path), workdir=workdir, output_temp=workdir / "render.mp4", ass_filename=ass_filename,
-        start_time=start_time, duration=duration, preset=preset, crop_w=crop_w, crop_h=crop_h,
+        start_time=start_time, duration=duration, preset=effective_preset, crop_w=crop_w, crop_h=crop_h,
         crop_x_expr=x_expr, crop_y_expr=y_expr, has_audio=has_audio, fill_mode=fill_mode if fill_mode in {"crop", "blur"} else "crop",
-        crf=int(settings.render_crf), x264_preset=settings.render_x264_preset, audio_bitrate=settings.render_audio_bitrate,
+        crf=crf, x264_preset=x264_preset, audio_bitrate=settings.render_audio_bitrate,
     )
-    return {"spec": spec, "workdir": workdir, "duration": duration, "output_filename": output_filename, "preset": preset}
+    return {"spec": spec, "workdir": workdir, "duration": duration, "output_filename": output_filename, "preset": effective_preset, "preview": preview_only}
 
 
 def _probe_output(ffprobe: str, path: Path) -> dict:
@@ -243,9 +262,18 @@ def _render_sync(render_job_id: str, jobs: JobRegistry, snapshot: dict) -> None:
     if info["size"] <= 0:
         raise AppError("RENDER_OUTPUT_INVALID", "Ukuran file hasil render tidak valid.", 422)
 
-    final_path = _unique_output_path(settings.output_path, snapshot["output_filename"])
-    shutil.move(str(spec.output_temp), str(final_path))
+    elapsed = max(0.001, time.monotonic() - started)
+    render_speed = round(duration / elapsed, 3)
+    if snapshot.get("preview"):
+        preview_dir = settings.data_path / "work" / "previews" / render_job_id
+        preview_dir.mkdir(parents=True, exist_ok=True)
+        final_path = preview_dir / "preview.mp4"
+        shutil.move(str(spec.output_temp), str(final_path))
+    else:
+        final_path = _unique_output_path(settings.output_path, snapshot["output_filename"])
+        shutil.move(str(spec.output_temp), str(final_path))
     validate_managed_path(final_path, must_exist=True)
+    completed_message = "Preview selesai" if snapshot.get("preview") else "Render selesai"
 
     with session_scope() as session:
         row = session.get(RenderJob, render_job_id)
@@ -260,9 +288,10 @@ def _render_sync(render_job_id: str, jobs: JobRegistry, snapshot: dict) -> None:
         session.flush()
         row.status = "completed"
         row.progress = 100.0
-        row.message = "Render selesai"
+        row.message = completed_message
         row.error_code = None
         row.error_message = None
+        row.render_speed = render_speed
         row.finished_at = utcnow()
         result = {
             "render_job_id": render_job_id,
@@ -271,8 +300,10 @@ def _render_sync(render_job_id: str, jobs: JobRegistry, snapshot: dict) -> None:
                 "width": output.width, "height": output.height, "duration_seconds": output.duration_seconds,
                 "file_size_bytes": output.file_size_bytes,
             },
+            "render_speed": render_speed,
+            "preview": bool(snapshot.get("preview")),
         }
-    jobs.complete(render_job_id, result, "Render selesai")
+    jobs.complete(render_job_id, result, completed_message)
 
 
 def run_render(render_job_id: str, jobs: JobRegistry) -> None:

@@ -33,14 +33,70 @@ def escape_ass_text(text: str) -> str:
     return value
 
 
-def build_ass(captions: list[dict], style: dict | None, width: int, height: int) -> str:
-    """Bangun isi file .ass. Waktu caption relatif terhadap awal klip."""
+def _bgr(ass_color: str) -> str:
+    """'&H00BBGGRR' → 'BBGGRR' untuk override inline \\c&HBBGGRR&."""
+    value = (ass_color or "&H00FFFFFF").upper()
+    if value.startswith("&H") and len(value) == 10:
+        return value[4:10]
+    return "FFFFFF"
+
+
+def _clean_words(caption: dict, uppercase: bool) -> list[dict]:
+    raw = caption.get("words") or []
+    words = []
+    for item in sorted(raw, key=lambda w: float(w.get("start_time", 0.0))):
+        text = str(item.get("word") or "").strip()
+        if not text:
+            continue
+        if uppercase:
+            text = text.upper()
+        words.append({"start_time": float(item.get("start_time", 0.0)), "end_time": float(item.get("end_time", 0.0)), "word": escape_ass_text(text)})
+    return words
+
+
+def _mode_dialogues(caption: dict, words: list[dict], mode: str, primary: str, highlight: str, uppercase: bool) -> list[str]:
+    start = float(caption.get("start_time", 0.0) or 0.0)
+    end = float(caption.get("end_time", 0.0) or 0.0)
+    if not words or mode not in {"word_highlight", "karaoke"}:
+        text = str(caption.get("text") or "").strip()
+        if not text:
+            return []
+        if uppercase:
+            text = text.upper()
+        return [f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Default,,0,0,0,,{escape_ass_text(text)}"]
+
+    events: list[str] = []
+    count = len(words)
+    primary_bgr, highlight_bgr = _bgr(primary), _bgr(highlight)
+    for index, word in enumerate(words):
+        seg_start = start if index == 0 else max(start, word["start_time"])
+        seg_end = words[index + 1]["start_time"] if index + 1 < count else end
+        seg_end = min(end, max(seg_start + 0.02, seg_end))
+        if seg_start >= end or seg_end <= seg_start:
+            continue
+        if mode == "word_highlight":
+            pieces = []
+            for j, other in enumerate(words):
+                if j == index:
+                    pieces.append(f"{{\\c&H{highlight_bgr}&}}{other['word']}{{\\c&H{primary_bgr}&}}")
+                else:
+                    pieces.append(other["word"])
+            text = " ".join(pieces)
+        else:  # karaoke: teks tumbuh mengikuti kata yang sudah diucapkan
+            text = " ".join(other["word"] for other in words[:index + 1])
+        events.append(f"Dialogue: 0,{ass_time(seg_start)},{ass_time(max(seg_end, seg_start + 0.02))},Default,,0,0,0,,{text}")
+    return events
+
+
+def build_ass(captions: list[dict], style: dict | None, width: int, height: int, caption_mode: str = "normal") -> str:
+    """Bangun isi file .ass. Waktu caption relatif terhadap awal klip; mode: normal/word_highlight/karaoke."""
     merged = {**DEFAULT_CAPTION_STYLE, **(style or {})}
     font_family = str(merged.get("font_family") or "Arial")
     font_size = int(merged.get("font_size") or 56)
     bold = -1 if merged.get("bold", True) else 0
     uppercase = bool(merged.get("uppercase", False))
     primary = ass_colour(str(merged.get("text_color") or "#FFFFFF"))
+    highlight = ass_colour(str(merged.get("highlight_color") or "#FFE600"))
     outline_colour = ass_colour(str(merged.get("outline_color") or "#000000"))
     background_colour = ass_colour(str(merged.get("background_color") or "#000000"), float(merged.get("background_opacity") or 0.0))
     outline_width = int(merged.get("outline_width") or 0)
@@ -50,6 +106,7 @@ def build_ass(captions: list[dict], style: dict | None, width: int, height: int)
     alignment = ALIGNMENT.get(str(merged.get("position") or "bottom"), 2)
     margin_v = int(round(height * float(merged.get("margin_v") or 10) / 100.0))
     margin_lr = int(round(width * 0.05))
+    effective_mode = caption_mode if caption_mode in {"word_highlight", "karaoke"} else "normal"
 
     lines = [
         "[Script Info]",
@@ -70,14 +127,10 @@ def build_ass(captions: list[dict], style: dict | None, width: int, height: int)
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     for caption in sorted(captions, key=lambda c: float(c.get("start_time", 0.0))):
-        text = str(caption.get("text") or "").strip()
-        if not text:
-            continue
-        if uppercase:
-            text = text.upper()
         start = float(caption.get("start_time", 0.0) or 0.0)
         end = float(caption.get("end_time", 0.0) or 0.0)
         if end <= start:
             continue
-        lines.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Default,,0,0,0,,{escape_ass_text(text)}")
+        words = _clean_words(caption, uppercase)
+        lines.extend(_mode_dialogues(caption, words, effective_mode, primary, highlight, uppercase))
     return "\n".join(lines) + "\n"

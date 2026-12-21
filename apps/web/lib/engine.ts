@@ -61,6 +61,8 @@ export type RenderJobInfo = {
   status: "pending" | "processing" | "completed" | "failed" | "cancelled"; progress: number; preset: string; output_filename: string;
   batch_id: string | null; message: string | null; error_code: string | null; error_message: string | null;
   created_at: string | null; started_at: string | null; finished_at: string | null; queue_position: number | null;
+  render_speed?: number | null; estimated_seconds?: number | null; estimated_output_bytes?: number | null;
+  preview_only?: boolean; preview_expires_at?: string | null;
   output: RenderOutputInfo | null;
 };
 export type RenderPresetsResponse = { presets: RenderPreset[]; encoding: { container: string; video_codec: string; crf: number; x264_preset: string; audio_codec: string; audio_bitrate: string; pix_fmt: string; faststart: boolean }; max_batch: number; timeout_seconds: number };
@@ -85,6 +87,59 @@ export const deleteRenderOutput = async (outputId: string) => {
 };
 export const renderOutputUrl = (outputId: string, kind: "file" | "download" = "file") => `${ENGINE_URL}/api/render/outputs/${outputId}/${kind}?token=${encodeURIComponent(engineToken)}`;
 
+// ---------------------------------------------------------------- PHASE 8: pro editor, smart captions, AI+
+export type CaptionWord = { start_time: number; end_time: number; word: string; highlight_group?: number };
+export type CaptionTemplateItem = { id: string; name: string; mode: string; style: Record<string, any>; is_builtin: boolean };
+export type TranscriptWordItem = { word: string; start_time: number; end_time: number; probability: number | null; segment_index: number };
+export type TimelineFrames = { start_time: number; end_time: number; frames: Array<{ time: number; image: string }> };
+export type ProviderModels = { provider: string; base_url: string; count: number; models: Array<{ id: string; label: string }> };
+
+export const getTranscriptWords = (videoId: string) => engineFetch<{ transcript_id: string | null; available: boolean; words: TranscriptWordItem[] }>(`/api/videos/${videoId}/transcript/words`);
+export const alignTranscriptWords = (videoId: string, data: { model?: string; language?: string } = {}) => engineFetch<{ job_id: string; video_id: string; status: string }>(`/api/videos/${videoId}/transcript/align-words`, { method: "POST", body: JSON.stringify(data) });
+export const getCaptionTemplates = () => engineFetch<{ items: CaptionTemplateItem[]; modes: string[] }>("/api/caption-templates");
+export const createCaptionTemplate = (data: { name: string; mode: string; style: Record<string, any> }) => engineFetch<CaptionTemplateItem>("/api/caption-templates", { method: "POST", body: JSON.stringify(data) });
+export const deleteCaptionTemplate = async (templateId: string) => {
+  const response = await fetch(`${ENGINE_URL}/api/caption-templates/${templateId}`, { method: "DELETE", headers: { "X-Engine-Token": engineToken } });
+  if (!response.ok) { const body = await response.json().catch(() => null); throw new EngineError(body?.error?.message || "Gagal menghapus template.", body?.error?.code); }
+};
+export const splitCaption = (clipId: string, captionId: string, splitTime: number) => engineFetch<any>(`/api/clips/${clipId}/captions/${captionId}/split`, { method: "POST", body: JSON.stringify({ split_time: splitTime }) });
+export const mergeCaptions = (clipId: string, captionIds: string[]) => engineFetch<any>(`/api/clips/${clipId}/captions/merge`, { method: "POST", body: JSON.stringify({ caption_ids: captionIds }) });
+export async function downloadCaptionFile(clipId: string, format: "srt" | "vtt") {
+  const response = await fetch(`${ENGINE_URL}/api/clips/${clipId}/captions/export?format=${format}`, { headers: { "X-Engine-Token": engineToken } });
+  if (!response.ok) { const body = await response.json().catch(() => null); throw new EngineError(body?.error?.message || "Gagal export subtitle.", body?.error?.code); }
+  const disposition = response.headers.get("content-disposition") || "";
+  const match = /filename="?([^";]+)"?/i.exec(disposition);
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = match?.[1] || `captions.${format}`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+export async function importCaptions(clipId: string, file: File, mode: "replace" | "append", apply: boolean): Promise<any> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  const response = await fetch(`${ENGINE_URL}/api/clips/${clipId}/captions/import?mode=${mode}&apply=${apply}`, { method: "POST", headers: { "X-Engine-Token": engineToken }, body: form });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) throw new EngineError(body?.error?.message || "Gagal import subtitle.", body?.error?.code);
+  return body;
+}
+export const getWaveform = (videoId: string) => engineFetch<{ duration: number; peaks: number[]; bucket_seconds: number }>(`/api/videos/${videoId}/waveform`);
+export const getTimelineFrames = (videoId: string, start: number, end: number, count = 12) => engineFetch<TimelineFrames>(`/api/videos/${videoId}/timeline-frames?start=${start}&end=${end}&count=${count}`);
+export const previewRenderClip = (clipId: string, preset?: string) => engineFetch<RenderJobInfo>(`/api/clips/${clipId}/preview-render`, { method: "POST", body: JSON.stringify(preset ? { preset } : {}) });
+export const getAIProviders = () => engineFetch<{ providers: Array<{ provider: string; label: string; default_base_url: string; default_model: string }>; active: { provider: string; model: string; base_url: string }; fallback: { enabled: boolean; provider: string; model: string } }>("/api/ai/providers");
+export const getProviderModels = (provider: string, params: { base_url?: string; api_key?: string } = {}) => {
+  const query = new URLSearchParams();
+  if (params.base_url) query.set("base_url", params.base_url);
+  if (params.api_key) query.set("api_key", params.api_key);
+  return engineFetch<ProviderModels>(`/api/ai/providers/${provider}/models${query.toString() ? `?${query.toString()}` : ""}`);
+};
+export const startAutoPipeline = (videoId: string, data: Record<string, unknown>) => engineFetch<{ job_id: string; video_id: string; status: string; needs_transcription: boolean }>(`/api/videos/${videoId}/auto-clip-pipeline`, { method: "POST", body: JSON.stringify(data) });
+export const cancelPipelineJob = (jobId: string) => engineFetch<any>(`/api/auto-pipeline/jobs/${jobId}/cancel`, { method: "POST" });
+
 // ---------------------------------------------------------------- videos (PHASE 2)
 export type SourceVideo = {
   id: string; project_id: string; original_filename: string; stored_path: string; source_type: "upload" | "direct_url" | "platform";
@@ -93,7 +148,7 @@ export type SourceVideo = {
   fps: number | null; video_codec: string | null; audio_codec: string | null; has_audio: boolean; thumbnail_path: string | null; created_at: string | null;
   has_transcript?: boolean;
 };
-export type ImportJob = { id: string; type: string; status: "pending" | "processing" | "completed" | "failed" | "cancelled"; progress: number; message: string; error: { code: string; message: string } | null; result: { source_video?: SourceVideo; transcript_id?: string; video_id?: string; segments?: number; language?: string; duration?: number; candidates?: number; windows?: number; failed_windows?: number; rejected?: number; candidate_ids?: string[]; provider?: string; model?: string } | null }; 
+export type ImportJob = { id: string; type: string; status: "pending" | "processing" | "completed" | "failed" | "cancelled"; progress: number; message: string; error: { code: string; message: string } | null; result: { source_video?: SourceVideo; transcript_id?: string; video_id?: string; segments?: number; words?: number; language?: string; duration?: number; candidates?: number; windows?: number; failed_windows?: number; rejected?: number; candidate_ids?: string[]; clip_ids?: string[]; transcribed?: boolean; needs_transcription?: boolean; detection_job_id?: string; transcription_job_id?: string; provider?: string; model?: string } | null }; 
 
 export const getVideos = (projectId: string) => engineFetch<{ items: SourceVideo[] }>(`/api/projects/${projectId}/videos`);
 export const deleteVideo = async (videoId: string) => {
@@ -114,7 +169,7 @@ export type TranscriptSegment = { id: string; index: number; start_time: number;
 export type Transcript = {
   id: string; source_video_id: string; model_name: string; language: string | null; language_probability: number | null;
   status: string; created_at: string | null; completed_at: string | null; segment_count: number; segments: TranscriptSegment[];
-  duration: number; word_count: number;
+  duration: number; word_count: number; word_timestamp_count?: number;
 };
 export type TranscriptionOptions = {
   available: boolean; models: string[]; default_model: string; device: string; compute_type: string;

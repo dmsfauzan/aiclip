@@ -193,6 +193,29 @@ async def run_detection(video_id: str, options: DetectionOptions, jobs: JobRegis
             raise ProviderUnavailableError("API key 9Router belum dikonfigurasi. Isi di halaman AI Settings.", {"provider": "9router"})
 
         health = await manager.health(**ai_config)
+        if not health.available and settings.ai_fallback_enabled:
+            # Fallback hanya sebelum job dimulai; provider/model yang dipakai dicatat di hasil.
+            fallback_provider = (settings.ai_fallback_provider or "ollama").strip().lower()
+            try:
+                fb_config = manager.config_from_values(
+                    provider=fallback_provider,
+                    temperature=float(ai_config.get("temperature") or 0.4),
+                    max_tokens=ai_config.get("max_tokens"),
+                )
+            except ValueError:
+                fb_config = None
+            if fb_config is not None:
+                fb_dict = {
+                    "provider": fb_config.provider, "model": fb_config.model, "base_url": fb_config.base_url,
+                    "api_key": fb_config.api_key, "temperature": fb_config.temperature, "max_tokens": fb_config.max_tokens,
+                }
+                same_as_primary = all(fb_dict.get(k) == ai_config.get(k) for k in ("provider", "model", "base_url", "api_key"))
+                if not same_as_primary:
+                    fb_health = await manager.health(**fb_dict)
+                    if fb_health.available:
+                        logger.info("Provider utama gagal (%s); memakai fallback %s/%s", health.message, fb_dict["provider"], fb_dict["model"])
+                        ai_config = fb_dict
+                        health = fb_health
         if not health.available:
             raise ProviderUnavailableError(health.message, {"provider": health.provider, "model": health.model})
 

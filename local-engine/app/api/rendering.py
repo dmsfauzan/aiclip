@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.api.schemas import RenderBatchRequest, RenderClipRequest
+from app.api.schemas import PreviewRenderRequest, RenderBatchRequest, RenderClipRequest
 from app.core.config import get_settings
 from app.core.paths import validate_managed_path
 from app.rendering import service
@@ -48,6 +48,22 @@ def post_render_clip(clip_id: str, payload: RenderClipRequest, request: Request,
 @router.post("/render/batch")
 def post_render_batch(payload: RenderBatchRequest, request: Request, session: Session = Depends(db_dependency)) -> dict:
     return service.create_batch(session, _jobs(request), _queue(request), [item.model_dump() for item in payload.items])
+
+
+@router.post("/clips/{clip_id}/preview-render")
+def post_preview_render(clip_id: str, request: Request, payload: PreviewRenderRequest | None = None, session: Session = Depends(db_dependency)) -> dict:
+    return service.create_preview_job(session, _jobs(request), _queue(request), clip_id, payload.preset if payload else None)
+
+
+@router.get("/render/previews/{render_job_id}")
+def get_preview_job(render_job_id: str, request: Request, session: Session = Depends(db_dependency)) -> dict:
+    return service.get_render_job(session, _queue(request), render_job_id)
+
+
+@router.delete("/render/previews/{render_job_id}", status_code=204)
+def delete_preview_job(render_job_id: str, session: Session = Depends(db_dependency)) -> Response:
+    service.delete_preview_job(session, render_job_id)
+    return Response(status_code=204)
 
 
 @router.get("/render/jobs")

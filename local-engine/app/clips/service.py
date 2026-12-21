@@ -2,27 +2,42 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.clips.captions import adjust_captions_for_range, generate_captions, validate_captions
+from app.clips.captions import (
+    adjust_captions_for_range,
+    generate_captions,
+    merge_caption_items,
+    parse_subtitles,
+    serialize_srt,
+    serialize_vtt,
+    validate_captions,
+)
+from app.clips.captions import (
+    split_caption as split_caption_item,
+)
 from app.clips.repo import (
     clip_detail,
     clip_summary,
     get_clip_or_404,
     get_source_video,
+    get_template_or_404,
     list_clips,
     make_caption,
     merged_style,
+    template_to_dict,
 )
-from app.clips.schemas import DEFAULT_CAPTION_STYLE, CaptionStyle, ClipCreate, ClipUpdate
+from app.clips.schemas import DEFAULT_CAPTION_STYLE, CaptionStyle, CaptionTemplateCreate, CaptionTemplateUpdate, ClipCreate, ClipUpdate
 from app.core.config import get_settings
 from app.core.errors import AppError, ConflictError, ValidationAppError
 from app.core.logging import get_logger
-from app.core.paths import validate_managed_path
+from app.core.paths import sanitize_filename, validate_managed_path
 from app.smart_crop.analyzer import FaceDetectorUnavailable, analyze_crop_plan
-from app.storage.models import Clip, ClipCandidate, SourceVideo, Transcript
+from app.storage.models import CaptionTemplate, Clip, ClipCandidate, SourceVideo, Transcript
+from app.transcription.service import latest_words
 
 logger = get_logger(__name__)
 
@@ -59,20 +74,44 @@ def _transcript_segments(session: Session, video_id: str) -> list[tuple[float, f
     return [(seg.start_time, seg.end_time, seg.text) for seg in transcript.segments]
 
 
+def _caption_items(clip: Clip) -> list[dict]:
+    """Snapshot caption klip (termasuk kata-kata) untuk manipulasi & rebuild."""
+    return [
+        {
+            "start_time": c.start_time, "end_time": c.end_time, "text": c.text, "edited": bool(c.edited),
+            "words": [{"start_time": w.start_time, "end_time": w.end_time, "word": w.word, "highlight_group": w.highlight_group} for w in (getattr(c, "words", []) or [])],
+        }
+        for c in sorted(clip.captions, key=lambda c: c.sort_order)
+    ]
+
+
 def _auto_captions(session: Session, video_id: str, start: float, end: float) -> list[dict]:
     settings = get_settings()
     segments = _transcript_segments(session, video_id) or []
+    words = [(w["start_time"], w["end_time"], w["word"]) for w in latest_words(session, video_id)]
     return generate_captions(
         segments, start, end,
         max_words=settings.caption_max_words,
         max_chars=settings.caption_max_chars,
         max_items=settings.caption_max_items,
+        words=words,
     )
 
 
 def _add_captions(session: Session, clip: Clip, items: list[dict]) -> None:
     for order, item in enumerate(items):
-        session.add(make_caption(clip.id, order, item["start_time"], item["end_time"], item["text"], bool(item.get("edited", False))))
+        session.add(make_caption(
+            clip.id, order, item["start_time"], item["end_time"], item["text"],
+            bool(item.get("edited", False)), item.get("words"),
+        ))
+
+
+def _rebuild_captions(session: Session, clip: Clip, items: list[dict], *, force_edited: bool | None = None) -> None:
+    clip.captions.clear()
+    session.flush()
+    for order, item in enumerate(sorted(items, key=lambda c: (float(c["start_time"]), float(c["end_time"])))):
+        edited = bool(item.get("edited", False)) if force_edited is None else force_edited
+        session.add(make_caption(clip.id, order, item["start_time"], item["end_time"], item["text"], edited, item.get("words")))
 
 
 def _detail(session: Session, clip_id: str) -> dict:
@@ -167,15 +206,8 @@ def update_clip(session: Session, clip_id: str, payload: ClipUpdate) -> dict:
         old_start, old_end = clip.start_time, clip.end_time
         clip.start_time, clip.end_time, clip.duration = start, end, duration
         if start != old_start or end != old_end:
-            old_items = [
-                {"start_time": c.start_time, "end_time": c.end_time, "text": c.text, "edited": c.edited}
-                for c in sorted(clip.captions, key=lambda c: c.sort_order)
-            ]
-            adjusted = adjust_captions_for_range(old_items, old_start, start, duration)
-            clip.captions.clear()
-            session.flush()
-            for order, item in enumerate(adjusted):
-                session.add(make_caption(clip.id, order, item["start_time"], item["end_time"], item["text"], bool(item.get("edited", False))))
+            adjusted = adjust_captions_for_range(_caption_items(clip), old_start, start, duration)
+            _rebuild_captions(session, clip, adjusted)
 
     # ---- judul
     if provided.get("title") is not None:
@@ -198,6 +230,15 @@ def update_clip(session: Session, clip_id: str, payload: ClipUpdate) -> dict:
     # ---- fill mode: crop (smart/manual crop) atau blur (video utuh di atas latar blur)
     if provided.get("fill_mode") is not None:
         clip.fill_mode = provided["fill_mode"]
+
+    # ---- caption mode & template (PHASE 8)
+    if provided.get("caption_mode") is not None:
+        clip.caption_mode = provided["caption_mode"]
+    if "caption_template_id" in provided:
+        template_id = provided.get("caption_template_id")
+        if template_id:
+            get_template_or_404(session, template_id)
+        clip.caption_template_id = template_id
 
     # ---- crop mode
     if provided.get("crop_mode") is not None:
@@ -226,10 +267,7 @@ def replace_captions(session: Session, clip_id: str, items: list[dict]) -> dict:
     clip = get_clip_or_404(session, clip_id)
     settings = get_settings()
     normalized = validate_captions(items, clip.duration, max_items=settings.caption_max_items)
-    clip.captions.clear()
-    session.flush()
-    for order, item in enumerate(normalized):
-        session.add(make_caption(clip.id, order, item["start_time"], item["end_time"], item["text"], True))
+    _rebuild_captions(session, clip, normalized, force_edited=True)
     clip.updated_at = datetime.now(timezone.utc)
     session.commit()
     return _detail(session, clip_id)
@@ -240,13 +278,147 @@ def resync_captions(session: Session, clip_id: str) -> dict:
     if _transcript_segments(session, clip.source_video_id) is None:
         raise ConflictError("TRANSCRIPT_NOT_READY", "Video ini belum memiliki transkrip. Jalankan transkripsi terlebih dahulu.")
     items = _auto_captions(session, clip.source_video_id, clip.start_time, clip.end_time)
-    clip.captions.clear()
-    session.flush()
-    for order, item in enumerate(items):
-        session.add(make_caption(clip.id, order, item["start_time"], item["end_time"], item["text"], False))
+    _rebuild_captions(session, clip, items, force_edited=False)
     clip.updated_at = datetime.now(timezone.utc)
     session.commit()
     return _detail(session, clip_id)
+
+
+def split_caption(session: Session, clip_id: str, caption_id: str, split_time: float) -> dict:
+    clip = get_clip_or_404(session, clip_id)
+    rows = sorted(clip.captions, key=lambda c: c.sort_order)
+    position = next((i for i, row in enumerate(rows) if row.id == caption_id), None)
+    if position is None:
+        raise AppError("CAPTION_NOT_FOUND", "Caption tidak ditemukan.", 404)
+    items = _caption_items(clip)
+    left, right = split_caption_item(items[position], float(split_time))
+    items[position:position + 1] = [left, right]
+    _rebuild_captions(session, clip, items)
+    clip.updated_at = datetime.now(timezone.utc)
+    session.commit()
+    return _detail(session, clip_id)
+
+
+def merge_captions(session: Session, clip_id: str, caption_ids: list[str]) -> dict:
+    clip = get_clip_or_404(session, clip_id)
+    rows = sorted(clip.captions, key=lambda c: c.sort_order)
+    wanted = set(caption_ids)
+    positions = [i for i, row in enumerate(rows) if row.id in wanted]
+    if len(positions) != 2:
+        raise AppError("CAPTION_NOT_FOUND", "Caption yang akan digabung tidak ditemukan.", 404)
+    first, second = sorted(positions)
+    if second != first + 1:
+        raise ValidationAppError("CAPTIONS_NOT_ADJACENT", "Hanya dua caption yang berurutan yang dapat digabung.")
+    items = _caption_items(clip)
+    items[first:second + 1] = [merge_caption_items(items[first], items[second])]
+    _rebuild_captions(session, clip, items)
+    clip.updated_at = datetime.now(timezone.utc)
+    session.commit()
+    return _detail(session, clip_id)
+
+
+# ------------------------------------------------------------------ subtitle export / import
+
+
+def _slug(text: str, fallback: str = "clip") -> str:
+    value = "".join(ch.lower() if ch.isalnum() else "-" for ch in (text or ""))
+    while "--" in value:
+        value = value.replace("--", "-")
+    value = value.strip("-")[:60]
+    return value or fallback
+
+
+def export_captions(session: Session, clip_id: str, fmt: str) -> tuple[str, str, str]:
+    clip = get_clip_or_404(session, clip_id)
+    items = _caption_items(clip)
+    fmt = (fmt or "srt").lower()
+    if fmt == "srt":
+        content, ext, media = serialize_srt(items), "srt", "application/x-subrip; charset=utf-8"
+    elif fmt == "vtt":
+        content, ext, media = serialize_vtt(items), "vtt", "text/vtt; charset=utf-8"
+    else:
+        raise ValidationAppError("INVALID_SUBTITLE_FORMAT", "Format export harus 'srt' atau 'vtt'.")
+    filename = sanitize_filename(f"{_slug(clip.title)}-captions.{ext}", default=f"captions.{ext}")
+    return filename, content, media
+
+
+def import_captions(session: Session, clip_id: str, raw: bytes, filename: str | None, mode: str = "replace", apply: bool = False) -> dict:
+    clip = get_clip_or_404(session, clip_id)
+    settings = get_settings()
+    if not raw or len(raw) > 2 * 1024 * 1024:
+        raise ValidationAppError("INVALID_SUBTITLE_FILE", "File subtitle kosong atau melebihi 2 MB.")
+    extension = Path(filename or "").suffix.lower()
+    if extension not in {".srt", ".vtt", ""}:
+        raise ValidationAppError("INVALID_SUBTITLE_FILE", "Hanya file .srt atau .vtt yang didukung.")
+    mode = (mode or "replace").lower()
+    if mode not in {"replace", "append"}:
+        raise ValidationAppError("INVALID_IMPORT_MODE", "Mode import harus 'replace' atau 'append'.")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1", errors="replace")
+    parsed = parse_subtitles(text)
+    if len(parsed) > settings.caption_max_items:
+        raise ValidationAppError("INVALID_SUBTITLE_FILE", f"Jumlah cue melebihi batas {settings.caption_max_items}.")
+    duration = float(clip.duration)
+    if any(item["end_time"] > duration + 0.05 for item in parsed):
+        # Coba interpretasikan sebagai waktu absolut video (relatif terhadap clip.start_time).
+        fits_absolute = clip.start_time > 0 and all(
+            item["start_time"] >= clip.start_time - 0.05 and item["end_time"] <= clip.end_time + 0.05 for item in parsed
+        )
+        if fits_absolute:
+            parsed = [
+                {**item, "start_time": round(item["start_time"] - clip.start_time, 3), "end_time": round(item["end_time"] - clip.start_time, 3)}
+                for item in parsed
+            ]
+        else:
+            raise ValidationAppError("SUBTITLE_OUTSIDE_CLIP", f"Subtitle berada di luar durasi klip (0–{duration:.2f} dtk).")
+    imported = sorted(({"start_time": item["start_time"], "end_time": item["end_time"], "text": item["text"], "edited": True, "words": []} for item in parsed), key=lambda c: c["start_time"])
+    existing = _caption_items(clip) if mode == "append" else []
+    combined = sorted(existing + imported, key=lambda c: (c["start_time"], c["end_time"]))
+    validate_captions(combined, duration, max_items=settings.caption_max_items)
+    if not apply:
+        return {"dry_run": True, "mode": mode, "filename": filename, "count": len(imported), "total_after_apply": len(combined), "items": [{"start_time": c["start_time"], "end_time": c["end_time"], "text": c["text"]} for c in imported]}
+    _rebuild_captions(session, clip, combined)
+    clip.updated_at = datetime.now(timezone.utc)
+    session.commit()
+    return {"dry_run": False, "mode": mode, "filename": filename, "imported": len(imported), "total": len(combined), "clip": _detail(session, clip_id)}
+
+
+# ------------------------------------------------------------------ caption templates
+
+
+def list_caption_templates(session: Session) -> list[dict]:
+    from app.clips.repo import list_templates
+
+    return [template_to_dict(template) for template in list_templates(session)]
+
+
+def create_caption_template(session: Session, payload: CaptionTemplateCreate) -> dict:
+    template = CaptionTemplate(name=payload.name, mode=payload.mode, style_json=payload.style.model_dump(), is_builtin=False)
+    session.add(template)
+    session.commit()
+    return template_to_dict(template)
+
+
+def update_caption_template(session: Session, template_id: str, payload: CaptionTemplateUpdate) -> dict:
+    template = get_template_or_404(session, template_id)
+    provided = payload.model_dump(exclude_unset=True)
+    if provided.get("name") is not None and not template.is_builtin:
+        template.name = provided["name"]
+    if payload.mode is not None:
+        template.mode = payload.mode
+    if payload.style is not None:
+        template.style_json = payload.style.model_dump()
+    session.commit()
+    return template_to_dict(template)
+
+
+def delete_caption_template(session: Session, template_id: str) -> None:
+    from app.clips.repo import delete_template
+
+    delete_template(session, template_id)
+    session.commit()
 
 
 # ------------------------------------------------------------------ smart crop

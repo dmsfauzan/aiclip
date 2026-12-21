@@ -1,8 +1,8 @@
 "use client";
 import { FormEvent, useEffect, useState } from "react";
-import { CheckCircle2, PlugZap, Save, XCircle } from "lucide-react";
+import { CheckCircle2, Loader2, PlugZap, RefreshCw, Save, XCircle } from "lucide-react";
 import { Badge, Button, Card, Input, SectionTitle } from "@/components/ui";
-import { getAISettings, saveAISettings, testAISettings } from "@/lib/engine";
+import { getAISettings, getAIProviders, getProviderModels, saveAISettings, testAISettings } from "@/lib/engine";
 import type { AISettings } from "@/lib/types";
 import { useAppStore } from "@/stores/app-store";
 
@@ -16,6 +16,10 @@ export default function AISettingsPage() {
   const [settings, setSettings] = useState<AISettings | null>(null);
   const [provider, setProvider] = useState<"ollama" | "9router">("ollama");
   const [model, setModel] = useState("");
+  const [providerModels, setProviderModels] = useState<Array<{ id: string; label: string }>>([]);
+  const [modelsBusy, setModelsBusy] = useState(false);
+  const [modelsMessage, setModelsMessage] = useState("");
+  const [fallbackInfo, setFallbackInfo] = useState<{ enabled: boolean; provider: string; model: string } | null>(null);
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [temperature, setTemperature] = useState(0.4);
@@ -33,6 +37,23 @@ export default function AISettingsPage() {
       })
       .catch((e) => setError(e instanceof Error ? e.message : "Gagal memuat pengaturan AI."));
   }, [token]);
+
+  useEffect(() => {
+    if (!token) return;
+    getAIProviders().then((data) => setFallbackInfo(data.fallback)).catch(() => undefined);
+  }, [token]);
+
+  async function loadModels() {
+    setModelsBusy(true); setModelsMessage("");
+    try {
+      const data = await getProviderModels(provider, { base_url: baseUrl || undefined, api_key: apiKey.trim() || undefined });
+      setProviderModels(data.models);
+      setModelsMessage(`${data.count} model ditemukan dari ${provider === "ollama" ? "Ollama" : "9Router"}.${data.count === 0 ? " Pastikan provider berjalan / API key valid." : ""}`);
+    } catch (e) {
+      setProviderModels([]);
+      setModelsMessage(e instanceof Error ? e.message : "Gagal mengambil daftar model.");
+    } finally { setModelsBusy(false); }
+  }
 
   function applyToForm(data: AISettings) {
     setProvider(data.provider);
@@ -112,7 +133,17 @@ export default function AISettingsPage() {
             <div>
               <label className="mb-2 block text-sm font-medium" htmlFor="model">Model ID</label>
               <Input id="model" value={model} onChange={(e) => setModel(e.target.value)} placeholder={provider === "ollama" ? "qwen2.5:7b" : "contoh: gpt-4o-mini"} />
-              <p className="mt-1 text-xs text-muted-foreground">Dapat diubah bebas sesuai model yang tersedia di provider.</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Button type="button" variant="outline" className="px-2.5 py-1.5 text-xs" onClick={loadModels} disabled={modelsBusy}>{modelsBusy ? <Loader2 size={13} className="mr-1.5 animate-spin" /> : <RefreshCw size={13} className="mr-1.5" />}Muat Daftar Model</Button>
+                {providerModels.length > 0 && (
+                  <select aria-label="Pilih model dari provider" value={providerModels.some((m) => m.id === model) ? model : ""} onChange={(e) => { if (e.target.value) setModel(e.target.value); }} className="select max-w-[320px] py-1.5 text-xs">
+                    <option value="">— pilih dari {providerModels.length} model —</option>
+                    {providerModels.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  </select>
+                )}
+                {modelsMessage && <span className="text-xs text-muted-foreground">{modelsMessage}</span>}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">Dapat diubah bebas sesuai model yang tersedia di provider, atau klik Muat Daftar Model untuk mengambil daftar langsung dari provider.</p>
             </div>
             <div>
               <label className="mb-2 block text-sm font-medium" htmlFor="baseUrl">Base URL</label>
@@ -160,6 +191,7 @@ export default function AISettingsPage() {
             <Card className="p-6 text-sm leading-6 text-muted-foreground">
               <Badge tone="accent">Catatan keamanan</Badge>
               <p className="mt-3">API key tidak pernah dikembalikan dalam bentuk penuh oleh Local Engine. Permintaan ke provider dilakukan dari backend lokal, bukan dari browser.</p>
+              {fallbackInfo && <p className="mt-3 border-t border-border pt-3 text-xs">Fallback provider: <strong>{fallbackInfo.enabled ? `aktif → ${fallbackInfo.provider} (${fallbackInfo.model})` : "nonaktif"}</strong>. Atur lewat <code>AI_FALLBACK_ENABLED=true</code> dan <code>AI_FALLBACK_PROVIDER=ollama</code> di <code>.env</code>; fallback hanya dipakai sebelum job deteksi dimulai.</p>}
             </Card>
           </div>
         </form>
