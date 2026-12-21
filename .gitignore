@@ -3,6 +3,8 @@ node_modules/
 .next/
 .next-build/
 out/
+*.tsbuildinfo
+apps/web/next-env.d.ts
 .venv/
 __pycache__/
 *.py[cod]

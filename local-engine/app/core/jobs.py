@@ -121,8 +121,8 @@ class JobRegistry:
         self.bus = bus or EventBus()
 
     # ------------------------------------------------------------------ create
-    def create(self, job_type: str, message: str = "Menunggu antrean") -> Job:
-        job = Job(id=uuid.uuid4().hex, job_type=job_type, message=message)
+    def create(self, job_type: str, message: str = "Menunggu antrean", job_id: str | None = None) -> Job:
+        job = Job(id=job_id or uuid.uuid4().hex, job_type=job_type, message=message)
         with self._lock:
             self._jobs[job.id] = job
             while len(self._jobs) > MAX_JOBS_IN_MEMORY:

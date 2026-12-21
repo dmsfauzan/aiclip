@@ -2,7 +2,7 @@
 
 Aplikasi **AI Video Clipper** yang berjalan sepenuhnya lokal di Windows: impor video panjang → transkripsi → deteksi klip dengan AI → edit → render video pendek (TikTok / Reels / Shorts / Square / Landscape). Tidak ada server cloud, tidak ada login, tidak ada data video yang dikirim keluar.
 
-> **Status: PHASE 1–5 selesai.** Import video (upload / link), metadata FFprobe, thumbnail, ekstraksi audio, preview, transkripsi lokal Faster-Whisper, deteksi kandidat klip kontekstual dengan AI (Ollama / 9Router), serta Clip Editor dengan subtitle, style, dan Smart Crop OpenCV sudah berfungsi nyata. Rendering FFmpeg adalah PHASE 6 berikutnya (lihat [docs/implementation-roadmap.md](docs/implementation-roadmap.md)).
+> **Status: PHASE 1–6 selesai — alur lengkap sudah berfungsi.** Import video (upload / link) → metadata FFprobe, thumbnail, ekstraksi audio, preview → transkripsi lokal Faster-Whisper → deteksi kandidat klip kontekstual dengan AI (Ollama / 9Router) → Clip Editor (trim, subtitle, style, Smart Crop OpenCV) → **rendering FFmpeg** (H.264/AAC MP4, subtitle terbakar, smart crop beranimasi, single & batch, progress, cancel) ke folder `output/`. Lihat [docs/implementation-roadmap.md](docs/implementation-roadmap.md).
 
 ---
 
@@ -87,7 +87,7 @@ npm run dev
 | Transcription | Aktif | Faster-Whisper lokal: pilih video, model (`tiny`–`large-v3`), bahasa otomatis/manual; progress + cancel; transkrip bertimestamp disimpan di SQLite; transcript viewer dengan klik segmen untuk seek video; salin teks; hapus transkrip |
 | AI Clip Detection | Aktif | Analisis transkrip kontekstual (sliding window ±90 dtk, overlap 25%) dengan provider AI aktif; preset target 15–30 / 30–60 / 60–90 / Custom; progress + cancel; kartu kandidat (judul, skor estimasi, hook, alasan, transkrip, rentang waktu); putar kandidat di video (auto-pause di akhir); salin & hapus kandidat |
 | Clip Editor | Aktif | Buat clip dari kandidat AI / manual; trim `start_time`–`end_time` + judul dengan validasi; caption otomatis dari transkrip yang dapat diedit (teks & waktu, tambah/hapus/urutkan/resync); style subtitle (font, ukuran, bold, uppercase, warna teks/outline/background, opacity, posisi, margin) dengan preview langsung; Smart Crop 9:16 / 1:1 / 16:9 (OpenCV YuNet → Haar cascade → fallback center) beserta preview crop + overlay subtitle di video |
-| Render Queue | Belum aktif | Placeholder Phase 6 |
+| Render Queue | Aktif | Antrean render FFmpeg (1 worker): ringkasan status, progress nyata + cancel, putar/unduh output, salin path, render ulang, hapus riwayat/output, **Render Semua Clip Project** (batch) |
 
 Halaman placeholder **tidak** menampilkan data dummy dan menjelaskan phase terkait.
 
@@ -140,6 +140,49 @@ DELETE /api/transcripts/{transcript_id}
 GET    /api/jobs/{job_id}                    (status/progress transkripsi)
 POST   /api/jobs/{job_id}/cancel
 ```
+
+### Rendering FFmpeg (PHASE 6)
+
+Render clip dari **Clip Editor** (tombol **Render Clip** di panel editor, atau centang beberapa clip lalu **Render Terpilih (N)**), atau dari **Render Queue** (**Render Semua Clip Project**). Pantau progress di halaman **Render Queue**.
+
+Preset output (harus cocok dengan rasio clip di editor):
+
+| Preset | Resolusi | Rasio |
+|---|---|---|
+| `tiktok` | 1080×1920 | 9:16 |
+| `square` | 1080×1080 | 1:1 |
+| `landscape` | 1920×1080 | 16:9 |
+
+Cara kerja:
+
+- Setiap job menyimpan snapshot clip (trim, caption, style, rencana crop) saat mulai dirender; edit clip di tengah render tidak memengaruhi hasil.
+- **Subtitle terbakar**: caption + `caption_style` diubah menjadi file ASS (libass) dengan `PlayRes` = resolusi output sehingga ukuran font/outline/background/posisi sama dengan preview; font memakai font sistem Windows (Arial, Impact, Segoe UI, Verdana, Tahoma, Georgia, Trebuchet MS).
+- **Smart crop beranimasi**: keyframe fokus dari `crop_data` disederhanakan (Ramer–Douglas–Peucker) lalu diubah menjadi ekspresi `crop=w:h:x='…':y='…'` FFmpeg yang menginterpolasi fokus per frame; clip tanpa rencana crop memakai center crop.
+- **Encoding**: `libx264` (CRF 20, preset `veryfast`), `yuv420p`, AAC 192k 48 kHz stereo, `+faststart`; video tanpa audio mendapat track audio hening agar kompatibel dengan platform.
+- **Antrean**: satu FFmpeg berat diproses pada satu waktu (`RenderQueue`); job `pending` menampilkan posisi antrean. Progress dibaca dari `-progress pipe:1` (`out_time_us`).
+- **Cancel** menghentikan proses FFmpeg dan menghapus file parsial. **Timeout** (`RENDER_TIMEOUT_SECONDS`) menghentikan job dengan `RENDER_TIMEOUT`.
+- **Verifikasi**: hasil dicek dengan FFprobe (resolusi = preset, ada video+audio, durasi ±0,75 dtk) sebelum dipindahkan ke `output/`.
+- **Nama file**: diatur pengguna, disanitasi, dipaksa `.mp4`; jika nama sudah ada menjadi `nama-2.mp4`, `nama-3.mp4`, dst. Output di `output/` (root project).
+- **Batch**: maksimal `RENDER_MAX_BATCH` (20) clip; semua item divalidasi dulu; clip yang masih aktif dirender ditolak `409 RENDER_ALREADY_ACTIVE`.
+- **Recovery**: job `pending`/`processing` yang terputus karena engine berhenti ditandai `failed` (`ENGINE_RESTARTED`) saat startup; workdir sementara dibersihkan.
+- Bagian dari FFmpeg (`subtitles`, `crop`, `libx264`, `aac`) sudah terverifikasi tersedia pada build gyan.dev essentials yang diunduh `scripts/setup.ps1`.
+
+Endpoint:
+
+```http
+GET    /api/render/presets
+POST   /api/clips/{clip_id}/render          { "preset": "tiktok", "filename": "nama-file" }
+POST   /api/render/batch                    { "items": [ { "clip_id": "...", "preset": "...", "filename": "..." } ] }
+GET    /api/render/jobs?status=&clip_id=&project_id=
+GET    /api/render/jobs/{job_id}
+POST   /api/render/jobs/{job_id}/cancel
+DELETE /api/render/jobs/{job_id}             (riwayat; file output tetap)
+DELETE /api/render/outputs/{output_id}       (baris + file di output/)
+GET    /api/render/outputs/{output_id}/file       (stream video, dukung Range)
+GET    /api/render/outputs/{output_id}/download   (attachment)
+```
+
+Konfigurasi `.env`: `RENDER_CRF=20`, `RENDER_X264_PRESET=veryfast`, `RENDER_AUDIO_BITRATE=192k`, `RENDER_TIMEOUT_SECONDS=3600`, `RENDER_MAX_BATCH=20`.
 
 ### Clip Editor & Smart Crop (PHASE 5)
 
@@ -233,7 +276,7 @@ aiclip/
 │   │   ├── clip_detection/    # windowing, prompts, parser (validasi+repair), repo, service (job, dedupe, persist)
 │   │   ├── clips/             # schemas, captions, repo, service (trim, style, resync, crop)
 │   │   ├── smart_crop/        # geometry + analyzer (FFmpeg, YuNet/Haar, smoothing, fallback)
-│   │   └── rendering/         # (Phase 6)
+│   │   └── rendering/         # presets, ass, crop_expr, builder, runner, queue, repo, service
 │   ├── models/                # Model Whisper (Phase 3)
 │   ├── tests/                 # pytest
 │   └── requirements.txt
@@ -281,7 +324,7 @@ powershell -ExecutionPolicy Bypass -File scripts\test.ps1
 Atau terpisah:
 
 ```powershell
-cd local-engine; .\.venv\Scripts\python.exe -m pytest tests -q     # 107 test
+cd local-engine; .\.venv\Scripts\python.exe -m pytest tests -q     # 132 test (termasuk render FFmpeg nyata)
 cd apps\web; npm run typecheck; npm run build
 ```
 
@@ -292,6 +335,8 @@ Cakupan test Phase 2: validasi skema URL & kredensial, blokir IP/hostname privat
 Cakupan test Phase 3: opsi transkripsi (model/bahasa/availability), validasi video/model/bahasa, alur transkripsi penuh dengan model palsu (segmen bertimestamp, deteksi bahasa, word count, hapus transkrip), bahasa manual, pembatalan job, dan penolakan video tanpa audio. Alur nyata Faster-Whisper diuji manual dengan model `tiny` (lihat roadmap).
 
 Cakupan test Phase 4: sliding window (overlap, cakupan segmen, segmen raksasa), ekstraksi & perbaikan JSON, validasi kandidat (indeks di luar jendela, tukar urutan, clamp skor, fallback judul, transcript server-side, fallback waktu→indeks), penyesuaian durasi ke target, dedupe overlap + batas kandidat, opsi preset/custom, isi prompt, `json_mode` + timeout provider Ollama & 9Router, serta integrasi API dengan provider palsu: opsi, 409 tanpa transkrip, 422 preset/model, 503 9Router tanpa key, alur penuh + replace + hapus, repair & kegagalan sebagian jendela, semua jendela invalid mempertahankan kandidat lama, dan cancel yang tidak menyimpan kandidat parsial.
+
+Cakupan test Phase 6 (25 test): preset & validasi kecocokan rasio, generator ASS (PlayRes, alignment, konversi warna/alpha, box background vs outline, escape teks, uppercase, caption kosong), simplifikasi keyframe RDP + batas jumlah + ekspresi crop (konstanta, piecewise, clamp), builder argumen FFmpeg (audio/silent/anullsrc, dimensi preset), slug & sanitasi nama file, parser progress, runner dengan proses palsu (progress, cancel, exit non-zero + stderr, timeout, output hilang, resolusi salah), serta integrasi API + FFmpeg nyata: render `tiktok` end-to-end (ffprobe 1080×1920 h264/aac, Range 206, download attachment, token query), crop beranimasi + subtitle ASS, nama sama → sufiks `-2`, traversal `../../evil.mp4` aman, batch berurutan + cancel job pending + aturan hapus riwayat/output, duplikat clip aktif → 409, video tanpa audio mendapat track audio hening, dan recovery job terputus.
 
 Cakupan test Phase 5 (26 test): pemecahan caption panjang + pergeseran waktu relatif, batas klip, cap jumlah caption, geser/potong caption saat trim (flag `edited` dipertahankan), validasi caption (overlap, urutan, durasi, teks), validasi style (warna hex, font, rentang), geometri crop ketiga rasio dari sumber landscape/portrait/square, `center_plan`, interpolasi `crop_at` + clamp, pemilihan wajah terbesar/terdekat, interpolasi & smoothing fokus, fallback center, detektor YuNet/Haar, ekstraksi frame nyata + pembersihan folder sementara, serta integrasi API: clip dari kandidat (idempoten) + caption otomatis, clip manual + validasi rentang, style partial merge, trim menggeser/memotong caption, PUT caption + penolakan data invalid tanpa mengubah data lama, resync + 409 tanpa transkrip, ganti rasio mereset crop, `CROP_NOT_ANALYZED`, analisis crop fallback center pada video nyata, dan hapus clip (cascade caption, kandidat tetap ada).
 
@@ -326,6 +371,12 @@ Cakupan test Phase 5 (26 test): pemecahan caption panjang + pergeseran waktu rel
 | Editor: `CROP_NOT_ANALYZED` | Mode Smart Face membutuhkan analisis yang menemukan wajah. Klik **Analisis Smart Crop**; bila tidak ada wajah, gunakan Center Crop. |
 | Editor: `FACE_DETECTION_UNAVAILABLE` | OpenCV belum terpasang (`scripts\setup.ps1`). Smart Crop butuh `opencv-python-headless==4.11.0.86` (OpenCV 5.x menghapus `CascadeClassifier`). |
 | Smart Crop selalu fallback center | Video tidak mengandung wajah yang terdeteksi, atau model YuNet tidak ada dan Haar tidak menemukan wajah. Periksa ringkasan "Wajah terdeteksi" di tab Smart Crop. |
+| Render: `PRESET_ASPECT_MISMATCH` | Preset yang dipilih rasionya beda dengan clip. Ganti rasio clip di Clip Editor dulu, atau biarkan preset default. |
+| Render: `RENDER_ALREADY_ACTIVE` | Clip yang sama masih menunggu/dirender. Tunggu selesai atau batalkan job di Render Queue. |
+| Render: `FFMPEG_FAILED` / `RENDER_OUTPUT_INVALID` | Lihat pesan error di kartu job dan `logs\engine.log` (tail stderr FFmpeg). Periksa video sumber & pengaturan subtitle. |
+| Render: `ENGINE_RESTARTED` | Engine berhenti saat render berjalan. Klik **Render Ulang** di Render Queue. |
+| Render lambat | CPU tanpa GPU: preset `veryfast` CRF 20 dipakai default. Naikkan `RENDER_CRF` (mis. 23) atau biarkan antrean berjalan satu per satu. |
+| Subtitle tidak muncul di video hasil | Pastikan caption klip tidak kosong dan font tersedia di Windows; cek job tidak gagal. File ASS dibuat di workdir sementara saat render. |
 | Deteksi lambat dengan Ollama | Di CPU tanpa GPU (GT 710), gunakan model kecil 3–4B (mis. `qwen2.5:3b`) atau 9Router; kurangi `CLIP_WINDOW_SECONDS` tidak disarankan karena konteks makin pendek. |
 | `npm install` lambat | Hanya sekali; `node_modules` disimpan di `apps\web`. |
 
@@ -341,7 +392,8 @@ Lihat [docs/implementation-roadmap.md](docs/implementation-roadmap.md) dan [docs
 - **Phase 3** — Selesai: Faster-Whisper lokal, transkrip + timestamp, transcript viewer.
 - **Phase 4** — Selesai: AI Clip Detection kontekstual (sliding window), kandidat klip dengan skor estimasi.
 - **Phase 5** — Selesai: Clip editor, subtitle editor, smart crop OpenCV YuNet/Haar dengan fallback center.
-- **Phase 6** — Rendering FFmpeg, subtitle burn-in, preset output, batch, progress, cancel, export.
+- **Phase 6** — Selesai: Rendering FFmpeg, subtitle burn-in, preset output, batch, progress, cancel, export ke `output/`.
+- **Backlog** — lihat bagian "Backlog Teknis" di roadmap (mis. migrasi Alembic, export SRT, multi-wajah, packaging desktop).
 - **Phase 6** — Rendering FFmpeg, preset rasio, batch, progress, cancel, export.
 
 Semua fitur dirancang untuk penggunaan pribadi/internal — tanpa pembayaran, login, lisensi, langganan, atau pengiriman video ke server eksternal.

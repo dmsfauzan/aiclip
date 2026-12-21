@@ -122,6 +122,6 @@ async def status(request: Request, session: Session = Depends(db_dependency)) ->
             },
             "clip_detection": {"available": True, "phase": 4, "label": "AI Clip Detection siap (sliding window)"},
             "smart_crop": {"available": opencv_available, "phase": 5, "label": "Smart Crop (OpenCV YuNet/Haar) siap" if opencv_available else "OpenCV belum terpasang"},
-            "rendering": {"available": False, "phase": 6, "label": "Rendering — PHASE 6"},
+            "rendering": {"available": True, "phase": 6, "label": "Rendering FFmpeg (H.264/AAC, subtitle burn-in, smart crop)"},
         },
     }

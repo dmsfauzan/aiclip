@@ -1,6 +1,6 @@
 # Architecture — AI Video Clipper (Local-First)
 
-Status: **PHASE 1–5 selesai** (Foundation, Video Processing, Transcription, AI Clip Detection, Clip Editor + Subtitle + Smart Crop). Rendering FFmpeg adalah PHASE 6 berikutnya. Dokumen ini menjelaskan arsitektur yang sudah dibangun dan arah pengembangan phase berikutnya.
+Status: **PHASE 1–6 selesai** — Foundation, Video Processing, Transcription, AI Clip Detection, Clip Editor + Subtitle + Smart Crop, dan Rendering FFmpeg. Dokumen ini menjelaskan arsitektur yang sudah dibangun dan arah pengembangan berikutnya.
 
 ## 1. Prinsip
 
@@ -26,7 +26,7 @@ Status: **PHASE 1–5 selesai** (Foundation, Video Processing, Transcription, AI
 │  core/       config · security · jobs · paths · errors · logging                 │
 │  storage/    SQLite + SQLAlchemy · repo · crypto (Fernet)                        │
 │  ai/         manager · providers/{ollama, 9router} · config                      │
-│  transcription/  clip_detection/  clips/  smart_crop/  rendering/   (aktif s.d. P5) │
+│  transcription/  clip_detection/  clips/  smart_crop/  rendering/   (aktif s.d. P6) │
 └───────┬───────────────────────────┬───────────────────────────┬──────────────────┘
         │ subprocess (arg array)    │ HTTP local                │ SQLite
    FFmpeg / FFprobe            Ollama / 9Router            data/aiclip.db
@@ -102,6 +102,16 @@ Semua endpoint di bawah `/api`. Selain `/api/health`, wajib header `X-Engine-Tok
 | POST | `/api/clips/{id}/captions/resync` | Generate ulang caption dari transkrip |
 | POST | `/api/clips/{id}/crop/analyze` | Analisis Smart Crop → simpan `crop_data` |
 | GET | `/api/clips/editor/options` | Daftar font, style default, rasio, durasi minimum |
+| GET | `/api/render/presets` | Preset output + encoding defaults + batas batch/timeout |
+| POST | `/api/clips/{id}/render` | Render satu clip `{preset?, filename?}` → job `render` (pending) |
+| POST | `/api/render/batch` | Render batch `{items:[{clip_id, preset?, filename?}]}` (maks. 20) |
+| GET | `/api/render/jobs?status=&clip_id=&project_id=` | Riwayat job + output + `queue_position` |
+| GET | `/api/render/jobs/{id}` | Detail job render |
+| POST | `/api/render/jobs/{id}/cancel` | Batalkan job `pending`/`processing` |
+| DELETE | `/api/render/jobs/{id}` | Hapus riwayat (ditolak 409 bila aktif; file output tetap) |
+| DELETE | `/api/render/outputs/{id}` | Hapus baris output + file di `output/` |
+| GET | `/api/render/outputs/{id}/file` | Stream output MP4 (Range; `?token=` untuk `<video>`) |
+| GET | `/api/render/outputs/{id}/download` | Unduh attachment |
 
 Format error seragam:
 
@@ -207,6 +217,40 @@ source_video + range ──manual─────┤──► clips (draft) + cli
 - **Mode crop**: `center` selalu boleh; `face` hanya bila `crop_data.mode == "face"` dan rasionya cocok, selain itu `409 CROP_NOT_ANALYZED`. Ganti `aspect_ratio` mereset `crop_data`, `crop_analyzed_at`, dan `crop_mode=center`.
 - **Preview**: `<video>` asli diposisikan absolut di dalam kanvas berasio target dengan skala `lebar_kanvas / crop_width` dan offset `−x·skala, −y·skala`; overlay subtitle HTML memakai skala `font_size × lebar_kanvas / lebar_output`. Pemutaran dibatasi `[start_time, end_time]` dengan loop opsional.
 
+## 4e. Rendering FFmpeg (PHASE 6)
+
+```text
+POST /api/clips/{id}/render | /api/render/batch
+   │  validasi: clip ada, resolusi video diketahui, preset cocok dengan clip.aspect_ratio,
+   │            tidak ada job aktif untuk clip yang sama (409), nama file disanitasi → .mp4
+   ▼
+render_jobs (pending, id = job id registry) ──► RenderQueue (asyncio.Queue + 1 worker task di lifespan)
+   ▼
+worker (thread via asyncio.to_thread):
+   run_render → snapshot spec dari DB (trim, captions, style, crop, source path) → data/work/render/{job_id}/
+   ├─ captions.ass      : ass.build_ass(captions, caption_style, preset.width, preset.height)
+   └─ FFmpeg (cwd=workdir):
+        -ss start -t duration -i source [-f lavfi -t duration -i anullsrc]
+        -filter_complex "[0:v]crop=w:h:x='EXPR_X':y='EXPR_Y',scale=W:H:flags=lanczos,setsar=1,subtitles=captions.ass[v];
+                         [0:a|1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a]"
+        -map [v] -map [a] -c:v libx264 -preset {x264_preset} -crf {crf} -pix_fmt yuv420p
+        -c:a aac -b:a {audio_bitrate} -ar 48000 -ac 2 -movflags +faststart -shortest
+        -progress pipe:1  data/work/render/{job_id}/render.mp4
+   ├─ progress: baris out_time_us/out_time → progress = out_time / durasi × 100 (cap 99), tiap ≥1% update DB + JobRegistry/EventBus
+   ├─ cancel: registry flag dicek setiap baris → terminate/kill → hapus workdir → status cancelled
+   ├─ timeout: RENDER_TIMEOUT_SECONDS → kill → RENDER_TIMEOUT
+   ├─ exit ≠ 0 → FFMPEG_FAILED (tail stderr ke log + details)
+   ├─ verifikasi FFprobe: resolusi = preset, ada video+audio, |durasi − target| ≤ 0,75 dtk, ukuran > 0 → selain itu RENDER_OUTPUT_INVALID
+   └─ pindah ke output/<nama>.mp4 (kolisi → -2, -3, …) → INSERT render_outputs → job completed
+   finally: hapus data/work/render/{job_id}
+```
+
+- **Snapshot**: spec diambil dari DB di awal job; perubahan clip setelah itu tidak memengaruhi hasil render.
+- **Smart crop beranimasi**: `crop_data.keyframes` (relatif waktu klip) → `prepare_crop_keys()` (RDP tolerance 3 px, adaptif hingga ≤ 40 keyframe) → `build_axis_expression()` menghasilkan `min(max(if(lt(t,t1),v0+(v1-v0)*(t-t0)/(t1-t0),…),0),max),` per sumbu. Satu keyframe → konstanta. Tanpa rencana `face` yang valid → `center_plan()`.
+- **ASS**: `PlayResX/Y` = resolusi preset sehingga `Fontsize` = px kanvas dan MarginV = `margin_v% × height`; `BorderStyle=3` + padding `12% × font_size` saat background aktif, `BorderStyle=1` dengan `Outline=outline_width` saat tidak; warna `#RRGGBB` → `&HAABBGGRR` (alpha dari `background_opacity`); file ditulis di workdir dan dirujuk relatif (`subtitles=captions.ass`) agar tidak ada masalah escaping path Windows.
+- **Antrean & recovery**: `RenderQueue` dibuat di lifespan; `RenderJob.status` disimpan di SQLite sehingga riwayat persisten. Saat startup `recover_stale_render_jobs()` menghapus `data/work/render` dan menandai job `pending`/`processing` sebagai `failed` (`ENGINE_RESTARTED`).
+- **Hapus**: riwayat (`DELETE /api/render/jobs/{id}`) menolak job aktif (`409 RENDER_JOB_ACTIVE`) dan tidak menyentuh file; output (`DELETE /api/render/outputs/{id}`) menghapus baris + file hanya bila path tervalidasi berada di dalam `output/`.
+
 ## 5. Database
 
 SQLite di `data/aiclip.db` (WAL). Tabel: `projects`, `source_videos`, `transcripts`, `transcript_segments`, `clip_candidates`, `clips`, `clip_captions`, `render_jobs`, `render_outputs`, `ai_settings`, `local_preferences`.
@@ -263,3 +307,6 @@ Catatan: perlindungan ini mengasumsikan mesin pengguna tepercaya. Aplikasi bukan
 - **OpenCV dipin 4.11.0.86 (`opencv-python-headless`)**: OpenCV 5.1 yang sempat terpasang menghapus `cv2.CascadeClassifier`; 4.11 sudah mendukung numpy 2 (dipakai faster-whisper).
 - **Sampling frame lewat FFmpeg, bukan `cv2.VideoCapture`**: codec apa pun yang didukung FFmpeg aplikasi bisa dianalisis; OpenCV hanya membaca JPEG hasil ekstraksi.
 - **Trim menggeser caption, bukan regenerate**: editan manual pengguna tidak hilang; regenerate hanya lewat aksi eksplisit `resync`.
+- **Satu worker render**: CPU tanpa GPU memadai (GT 710 tidak mendukung NVENC/CUDA modern) sehingga dua encode paralel hanya memperlambat semuanya; antrean berurutan dengan posisi yang terlihat lebih dapat diprediksi.
+- **File output dipindah setelah verifikasi**: file sementara di workdir dihapus otomatis; file di `output/` hanya muncul bila hasil lolos FFprobe.
+- **`render_jobs.id` = job id JobRegistry**: polling `/api/jobs/{id}` (in-memory) dan `/api/render/jobs/{id}` (persisten) merujuk job yang sama; event WebSocket tetap memakai `job.updated`.

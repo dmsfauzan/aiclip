@@ -49,6 +49,11 @@ _LIGHTWEIGHT_MIGRATIONS: dict[str, dict[str, str]] = {
         "crop_data": "JSON",
         "crop_analyzed_at": "DATETIME",
     },
+    "render_jobs": {
+        "batch_id": "VARCHAR(32)",
+        "error_code": "VARCHAR(64)",
+        "message": "VARCHAR(255)",
+    },
 }
 
 

@@ -53,6 +53,38 @@ export const resyncClipCaptions = (clipId: string) => engineFetch<any>(`/api/cli
 export const analyzeClipCrop = (clipId: string) => engineFetch<any>(`/api/clips/${clipId}/crop/analyze`, { method: "POST" });
 export const deleteClip = async (clipId: string) => { const response = await fetch(`${ENGINE_URL}/api/clips/${clipId}`, { method: "DELETE", headers: { "X-Engine-Token": engineToken } }); if (!response.ok) throw new EngineError("Gagal menghapus clip."); }; 
 
+// ---------------------------------------------------------------- rendering (PHASE 6)
+export type RenderPreset = { key: string; label: string; width: number; height: number; aspect_ratio: string };
+export type RenderOutputInfo = { id: string; render_job_id: string; file_path: string; file_size_bytes: number | null; width: number | null; height: number | null; duration_seconds: number | null; created_at: string | null };
+export type RenderJobInfo = {
+  id: string; clip_id: string; clip_title: string | null; project_id: string | null; project_name: string | null;
+  status: "pending" | "processing" | "completed" | "failed" | "cancelled"; progress: number; preset: string; output_filename: string;
+  batch_id: string | null; message: string | null; error_code: string | null; error_message: string | null;
+  created_at: string | null; started_at: string | null; finished_at: string | null; queue_position: number | null;
+  output: RenderOutputInfo | null;
+};
+export type RenderPresetsResponse = { presets: RenderPreset[]; encoding: { container: string; video_codec: string; crf: number; x264_preset: string; audio_codec: string; audio_bitrate: string; pix_fmt: string; faststart: boolean }; max_batch: number; timeout_seconds: number };
+export const getRenderPresets = () => engineFetch<RenderPresetsResponse>("/api/render/presets");
+export const renderClip = (clipId: string, data: { preset?: string; filename?: string }) => engineFetch<RenderJobInfo>(`/api/clips/${clipId}/render`, { method: "POST", body: JSON.stringify(data) });
+export const renderBatch = (items: Array<{ clip_id: string; preset?: string; filename?: string }>) => engineFetch<{ batch_id: string; jobs: RenderJobInfo[] }>("/api/render/batch", { method: "POST", body: JSON.stringify({ items }) });
+export const getRenderJobs = (params: { status?: string; clip_id?: string; project_id?: string } = {}) => {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => { if (value) query.set(key, value); });
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return engineFetch<{ items: RenderJobInfo[]; queue_length: number }>(`/api/render/jobs${suffix}`);
+};
+export const getRenderJob = (renderJobId: string) => engineFetch<RenderJobInfo>(`/api/render/jobs/${renderJobId}`);
+export const cancelRenderJob = (renderJobId: string) => engineFetch<RenderJobInfo>(`/api/render/jobs/${renderJobId}/cancel`, { method: "POST" });
+export const deleteRenderJob = async (renderJobId: string) => {
+  const response = await fetch(`${ENGINE_URL}/api/render/jobs/${renderJobId}`, { method: "DELETE", headers: { "X-Engine-Token": engineToken } });
+  if (!response.ok) { const body = await response.json().catch(() => null); throw new EngineError(body?.error?.message || "Gagal menghapus riwayat render.", body?.error?.code); }
+};
+export const deleteRenderOutput = async (outputId: string) => {
+  const response = await fetch(`${ENGINE_URL}/api/render/outputs/${outputId}`, { method: "DELETE", headers: { "X-Engine-Token": engineToken } });
+  if (!response.ok) { const body = await response.json().catch(() => null); throw new EngineError(body?.error?.message || "Gagal menghapus output render.", body?.error?.code); }
+};
+export const renderOutputUrl = (outputId: string, kind: "file" | "download" = "file") => `${ENGINE_URL}/api/render/outputs/${outputId}/${kind}?token=${encodeURIComponent(engineToken)}`;
+
 // ---------------------------------------------------------------- videos (PHASE 2)
 export type SourceVideo = {
   id: string; project_id: string; original_filename: string; stored_path: string; source_type: "upload" | "direct_url" | "platform";

@@ -4,7 +4,7 @@ Prinsip: satu phase harus **berjalan dan teruji** sebelum lanjut. Setiap phase m
 
 Legenda: `[x]` selesai · `[ ]` belum.
 
-Status saat ini: **PHASE 1–5 selesai · PHASE 6 (Rendering) berikutnya**.
+Status saat ini: **PHASE 1–6 selesai — alur lengkap MVP lokal tersedia**.
 
 ---
 
@@ -173,24 +173,36 @@ Status saat ini: **PHASE 1–5 selesai · PHASE 6 (Rendering) berikutnya**.
 
 ---
 
-## PHASE 6 — Rendering `[ ]`
+## PHASE 6 — Rendering `[x]`
 
 **Deliverable**
 
-- [ ] FFmpeg filter graph: trim, scale/crop, subtitle burn-in, audio mix.
-- [ ] Preset: TikTok/Reels/Shorts 1080×1920, Square 1080×1080, Landscape 1920×1080.
-- [ ] Batch render, nama file yang dapat diatur, output ke `output/`.
-- [ ] Progress parsing (`-progress pipe:1`), cancel (terminate process tree).
-- [ ] Riwayat `render_jobs`/`render_outputs`, tombol buka folder.
-- [ ] Validasi output (ffprobe) sebelum status `completed`.
+- [x] `app/rendering/`: `presets.py` (tiktok 1080×1920, square 1080×1080, landscape 1920×1080; preset wajib cocok dengan rasio clip), `ass.py` (subtitle ASS dari caption + `caption_style`, PlayRes = resolusi output, warna/alpha/posisi/box background), `crop_expr.py` (simplifikasi keyframe RDP + ekspresi `crop=w:h:x='…':y='…'` beranimasi), `builder.py` (argumen FFmpeg list, tanpa shell), `runner.py` (progress, cancel, timeout, verifikasi FFprobe, pindah ke `output/`), `queue.py` (`RenderQueue` 1 worker + posisi antrean), `repo.py`, `service.py`, `app/api/rendering.py`.
+- [x] Filter graph: trim (`-ss`/`-t`) → crop (animasi keyframe atau center) → `scale=W:H:flags=lanczos` → `subtitles=captions.ass` (libass) → `libx264` CRF 20 preset `veryfast`, `yuv420p`, AAC 192k 48 kHz stereo, `+faststart`; video tanpa audio memakai `anullsrc` agar tetap punya track audio.
+- [x] Progress nyata dari `-progress pipe:1` (`out_time_us`), cancel (terminate → kill, hapus file parsial), timeout `RENDER_TIMEOUT_SECONDS`.
+- [x] Verifikasi output via FFprobe (resolusi = preset, stream video+audio, durasi ±0,75 dtk, ukuran > 0) sebelum status `completed`.
+- [x] Nama file dari pengguna: disanitasi, dipaksa `.mp4`, default `{slug-judul}-{preset}.mp4`, kolisi → `nama-2.mp4`, `nama-3.mp4`, disimpan di `output/`.
+- [x] Batch (maks. `RENDER_MAX_BATCH=20`, validasi semua item dulu, `batch_id`), tolak clip duplikat/aktif (`409 RENDER_ALREADY_ACTIVE`), antrean berurutan.
+- [x] Riwayat `render_jobs` (kolom baru via migrasi ringan: `batch_id`, `error_code`, `message`) + `render_outputs`; recovery startup menandai job terputus `failed` (`ENGINE_RESTARTED`).
+- [x] API: presets, render clip, batch, list/detail job, cancel, hapus riwayat (file tetap), hapus output (file hilang), stream output (Range) & download; token query media diperluas ke endpoint output.
+- [x] UI: halaman `/render-queue` (ringkasan status, daftar job + progress + cancel, putar modal, unduh, salin path, render ulang, hapus riwayat/output, **Render Semua Clip Project**); Clip Editor: tombol **Render Clip** (modal preset terkunci + nama file) dan checkbox + **Render Terpilih (N)**; peringatan bila ada perubahan editor belum disimpan.
 
 **Acceptance criteria**
 
-- [ ] Render 30 detik 1080×1920 selesai < ±2 menit (CPU).
-- [ ] Subtitle terlihat sesuai style, tidak terpotong.
-- [ ] Cancel menghentikan FFmpeg dan tidak meninggalkan file parsial.
-- [ ] Batch 5 klip berjalan berurutan dengan progress per job.
-- [ ] Test: builder argumen FFmpeg (tanpa eksekusi), cancel, validasi output.
+- [x] Render satu clip → MP4 H.264/AAC 1080×1920 di `output/`; diuji otomatis (pytest, video uji 1,2 dtk) dan live smoke (11,85 dtk → file 777 KB, 1080×1920, h264 yuv420p, aac 48 kHz stereo, durasi 11,84 dtk, progress tengah render teramati 46,1%).
+- [x] Subtitle terbakar: file ASS valid (PlayRes, alignment, warna/alpha, box background, escape teks, uppercase, Bold) + dipakai FFmpeg/libass pada render nyata tanpa error.
+- [x] Smart crop: rencana `face` beranimasi (keyframe bergerak) dan center crop keduanya dirender; clip tanpa `crop_data` memakai center.
+- [x] Batch berurutan dengan progress per job; cancel job `pending` → `cancelled` tanpa output; cancel job `processing` (unit test fake process) menghentikan proses; timeout & kegagalan FFmpeg/verifikasi terstruktur.
+- [x] Nama file traversal `../../evil.mp4` tersimpan aman sebagai `output/evil.mp4`; render ulang nama sama → `Hasil Uji-2.mp4`.
+- [x] Riwayat persisten; hapus riwayat tidak menghapus file; hapus output menghapus file; job terputus ditandai gagal saat startup.
+- [x] Test otomatis: 25 test baru (total 132 pytest), `tsc --noEmit` dan `next build` hijau.
+
+**Catatan / batasan**
+
+- Target performa < ±2 menit untuk video 30 dtk 1080×1920 di CPU belum diukur; pengukuran nyata: video 11,85 dtk (640×360 → 1080×1920, preset veryfast) selesai dalam hitungan detik pada mesin ini.
+- Kesesuaian visual subtitle/crop di video akhir belum diverifikasi dengan menonton langsung; verifikasi dilakukan via file ASS + ffprobe + render nyata tanpa error. Disarankan cek satu hasil render secara manual.
+- Urutan render satu per satu (tidak paralel) untuk menjaga CPU; "buka folder output" diganti tombol **Salin Path** (browser tidak bisa membuka Explorer).
+- Tidak ada track audio terpisah/watermark/multi-segmen; backlog lanjutan ada di bawah.
 
 ---
 

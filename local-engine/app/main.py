@@ -17,12 +17,14 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from app.api import clips, clip_detection, health, jobs, projects, settings as settings_api, transcription, videos
+from app.api import clips, clip_detection, health, jobs, projects, rendering, settings as settings_api, transcription, videos
 from app.core.config import APP_VERSION, Settings, get_settings
 from app.core.errors import AppError
 from app.core.jobs import EventBus, JobRegistry
 from app.core.logging import get_logger, setup_logging
 from app.core.security import LocalOnlyMiddleware, load_or_create_token
+from app.rendering.queue import RenderQueue
+from app.rendering.service import recover_stale_render_jobs
 from app.storage.db import init_db
 
 logger = get_logger("app")
@@ -67,15 +69,20 @@ def create_app(settings: Settings | None = None, *, init_database: bool = True) 
         app.state.engine_token = load_or_create_token(s)
         if init_database:
             init_db()
+            recover_stale_render_jobs()
         app.state.started_at = time.time()
 
         bus = EventBus()
         bus.bind_loop(asyncio.get_running_loop())
         app.state.jobs = JobRegistry(bus)
+        render_queue = RenderQueue(app.state.jobs, s)
+        render_queue.start(asyncio.get_running_loop())
+        app.state.render_queue = render_queue
 
         logger.info("Local Engine %s siap di http://%s:%s", APP_VERSION, s.engine_host, s.engine_port)
         logger.info("Origin diizinkan: %s", ", ".join(s.origin_list))
         yield
+        await render_queue.stop()
         logger.info("Local Engine berhenti")
 
     app = FastAPI(
@@ -90,6 +97,7 @@ def create_app(settings: Settings | None = None, *, init_database: bool = True) 
     app.state.engine_token = load_or_create_token(app_settings)
     app.state.started_at = time.time()
     app.state.jobs = JobRegistry(EventBus())
+    app.state.render_queue = None
 
     # Middleware: yang terakhir ditambahkan = paling luar.
     app.add_middleware(LocalOnlyMiddleware)
@@ -145,6 +153,7 @@ def create_app(settings: Settings | None = None, *, init_database: bool = True) 
     app.include_router(transcription.router, prefix="/api")
     app.include_router(clip_detection.router, prefix="/api")
     app.include_router(clips.router, prefix="/api")
+    app.include_router(rendering.router, prefix="/api")
     return app
 
 

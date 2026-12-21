@@ -85,6 +85,13 @@ class Settings(BaseSettings):
     caption_max_chars: int = 48
     caption_max_items: int = 500
 
+    # ---- Rendering (PHASE 6) ----------------------------------------------
+    render_crf: int = 20
+    render_x264_preset: str = "veryfast"
+    render_audio_bitrate: str = "192k"
+    render_timeout_seconds: int = 3600
+    render_max_batch: int = 20
+
     @property
     def project_root(self) -> Path:
         return Path(__file__).resolve().parents[3]

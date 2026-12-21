@@ -1,14 +1,14 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle, CheckCircle2, CircleAlert, Clock3, Crop, FileText, Film, Loader2, Pause, Play, Plus, RefreshCw, Repeat, Save, Scissors, Sparkles, Trash2, Type, X,
+  AlertTriangle, CheckCircle2, CircleAlert, Clapperboard, Clock3, Crop, FileText, Film, Loader2, Pause, Play, Plus, RefreshCw, Repeat, Save, Scissors, Sparkles, Trash2, Type, X,
 } from "lucide-react";
 import { Badge, Button, Card, Input, SectionTitle } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/app-store";
 import {
   analyzeClipCrop, ClipCandidate, createClipFromCandidate, deleteClip as apiDeleteClip, getClip, getClipCandidates, getClips,
-  getVideos, putClipCaptions, resyncClipCaptions, SourceVideo, updateClip, videoAssetUrl,
+  getRenderPresets, getVideos, putClipCaptions, renderBatch, renderClip, RenderPreset, resyncClipCaptions, SourceVideo, updateClip, videoAssetUrl,
 } from "@/lib/engine";
 import { cropAt, formatTimecode, targetDimensions, type CropPlan, type CropRect } from "@/lib/crop";
 
@@ -38,6 +38,11 @@ function hexToRgba(hex: string, alpha: number) {
   return `rgba(${(value >> 16) & 255},${(value >> 8) & 255},${value & 255},${alpha})`;
 }
 function round3(value: number) { return Math.round(value * 1000) / 1000; }
+function slugify(text: string, fallback = "clip") {
+  const value = (text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/g, "");
+  return value || fallback;
+}
+const PRESET_FOR_ASPECT: Record<string, string> = { "9:16": "tiktok", "1:1": "square", "16:9": "landscape" };
 
 export default function ClipEditorPage() {
   const token = useAppStore((s) => s.engineToken);
@@ -70,6 +75,12 @@ export default function ClipEditorPage() {
   const [busy, setBusy] = useState<string>("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [noticeLink, setNoticeLink] = useState<string | null>(null);
+  const [renderPresets, setRenderPresets] = useState<RenderPreset[]>([]);
+  const [renderModal, setRenderModal] = useState<{ clipId: string; title: string; preset: string; filename: string } | null>(null);
+  const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
+  const [rendering, setRendering] = useState(false);
+  const [batchRendering, setBatchRendering] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -205,7 +216,48 @@ export default function ClipEditorPage() {
     [captions, previewTime],
   );
 
-  function resetMessages() { setError(""); setNotice(""); }
+  useEffect(() => {
+    if (!token) return;
+    getRenderPresets().then((data) => setRenderPresets(data.presets)).catch(() => undefined);
+  }, [token]);
+
+  function resetMessages() { setError(""); setNotice(""); setNoticeLink(null); }
+
+  function openRenderModal(target: any) {
+    const preset = PRESET_FOR_ASPECT[target.aspect_ratio] ?? "tiktok";
+    setRenderModal({ clipId: target.id, title: target.title, preset, filename: `${slugify(target.title)}-${preset}.mp4` });
+  }
+
+  async function submitRender() {
+    if (!renderModal) return;
+    setRendering(true); resetMessages();
+    try {
+      const job = await renderClip(renderModal.clipId, { preset: renderModal.preset, filename: renderModal.filename.trim() || undefined });
+      setNotice(`Render diantrekan: ${job.output_filename} (${job.preset}). Pantau progress di Render Queue.`);
+      setNoticeLink("/render-queue");
+      setRenderModal(null);
+      setTab("trim");
+    } catch (e) { setError(msg(e, "Gagal memulai render.")); setRenderModal(null); }
+    finally { setRendering(false); }
+  }
+
+  function toggleSelected(id: string) {
+    setSelectedClipIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+  }
+
+  async function submitBatchRender() {
+    const ids = selectedClipIds.filter((id) => clips.some((c) => c.id === id));
+    if (ids.length === 0) { setError("Pilih minimal satu clip untuk dirender."); return; }
+    if (!window.confirm(`Render ${ids.length} clip terpilih? Clip yang masih aktif dirender akan ditolak.`)) return;
+    setBatchRendering(true); resetMessages();
+    try {
+      const result = await renderBatch(ids.map((id) => ({ clip_id: id })));
+      setNotice(`${result.jobs.length} job render batch ditambahkan ke antrean.`);
+      setNoticeLink("/render-queue");
+      setSelectedClipIds([]);
+    } catch (e) { setError(msg(e, "Gagal membuat batch render.")); }
+    finally { setBatchRendering(false); }
+  }
 
   function togglePlay() {
     const video = videoRef.current;
@@ -360,7 +412,7 @@ export default function ClipEditorPage() {
       <SectionTitle eyebrow="Phase 5 · Clip Editor" title="Clip Editor" description="Edit durasi, subtitle, style, dan smart crop sebelum rendering. Semua perubahan tersimpan di SQLite lokal." action={clip ? <Badge tone="accent">Draft · {aspect}</Badge> : undefined} />
       {!engine && <Card className="mb-5 border-amber-500/30 bg-amber-500/5 p-4 text-sm text-amber-300">Local Engine belum terhubung. Jalankan scripts\dev.ps1.</Card>}
       {error && <div className="mb-4 flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300"><CircleAlert size={16} className="mt-0.5 shrink-0" /> <span className="flex-1">{error}</span><button onClick={() => setError("")}><X size={14} /></button></div>}
-      {notice && <div className="mb-4 flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300"><CheckCircle2 size={16} className="mt-0.5 shrink-0" /> <span className="flex-1">{notice}</span><button onClick={() => setNotice("")}><X size={14} /></button></div>}
+      {notice && <div className="mb-4 flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300"><CheckCircle2 size={16} className="mt-0.5 shrink-0" /> <span className="flex-1">{notice}{noticeLink && <a href={noticeLink} className="ml-2 font-medium underline">Buka Render Queue</a>}</span><button onClick={() => { setNotice(""); setNoticeLink(null); }}><X size={14} /></button></div>}
 
       {/* Pemilih project / video / clip */}
       <Card className="mb-6 p-5">
@@ -375,11 +427,15 @@ export default function ClipEditorPage() {
         {/* Kolom kiri: daftar clip, kandidat, preview */}
         <div className="space-y-5">
           <Card className="p-4">
-            <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold"><Scissors size={15} className="text-primary" /> Clip di project ({clips.length})</h2>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-semibold"><Scissors size={15} className="text-primary" /> Clip di project ({clips.length})</h2>
+              <Button type="button" variant="outline" className="px-2.5 py-1.5 text-xs" disabled={batchRendering || selectedClipIds.length === 0} onClick={submitBatchRender}>{batchRendering ? <Loader2 size={13} className="mr-1.5 animate-spin" /> : <Clapperboard size={13} className="mr-1.5" />}Render Terpilih ({selectedClipIds.length})</Button>
+            </div>
             {clips.length === 0 ? <p className="text-xs text-muted-foreground">Belum ada clip. Buat dari kandidat AI di bawah atau dari kandidat di halaman AI Clip Detection.</p> : (
               <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
                 {clips.map((item) => (
                   <li key={item.id} className={cn("flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm transition", item.id === clipId ? "border-primary/60 bg-primary/10" : "border-border hover:bg-muted/60")}>
+                    <input type="checkbox" checked={selectedClipIds.includes(item.id)} onChange={() => toggleSelected(item.id)} aria-label={`Pilih ${item.title} untuk batch render`} className="size-4 shrink-0 accent-[hsl(var(--primary))]" />
                     <button type="button" className="min-w-0 flex-1 text-left" onClick={() => { setClipId(item.id); loadClip(item.id); }}>
                       <span className="block truncate font-medium">{item.title}</span>
                       <span className="mt-0.5 block text-[11px] text-muted-foreground">{item.aspect_ratio} · {formatTimecode(item.duration ?? 0)} · {item.caption_count ?? 0} caption{item.has_crop_plan ? " · crop ✓" : ""}</span>
@@ -438,10 +494,11 @@ export default function ClipEditorPage() {
             <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground">Belum ada clip yang dipilih.</div>
           ) : (
             <>
-              <div className="mb-4 flex flex-wrap gap-2 border-b border-border pb-4">
+              <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-border pb-4">
                 {([["trim", "Trim & Rasio", Scissors], ["captions", "Subtitle", FileText], ["style", "Style Subtitle", Type], ["crop", "Smart Crop", Crop]] as const).map(([key, label, Icon]) => (
                   <button key={key} type="button" onClick={() => setTab(key)} className={cn("flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition", tab === key ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground")}><Icon size={15} />{label}{key === "captions" && dirtyCaptions && <span className="size-1.5 rounded-full bg-amber-400" />}{key === "style" && dirtyStyle && <span className="size-1.5 rounded-full bg-amber-400" />}</button>
                 ))}
+                <Button type="button" className="ml-auto" onClick={() => openRenderModal(clip)}><Clapperboard size={15} className="mr-2" />Render Clip</Button>
               </div>
 
               {tab === "trim" && (
@@ -586,6 +643,37 @@ export default function ClipEditorPage() {
           )}
         </Card>
       </div>
+      {renderModal && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-4 backdrop-blur-sm" onClick={() => !rendering && setRenderModal(null)}>
+          <div className="w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 flex items-start justify-between gap-3">
+              <div><h3 className="flex items-center gap-2 font-semibold"><Clapperboard size={16} className="text-primary" /> Render Clip</h3><p className="mt-1 text-xs text-muted-foreground">{renderModal.title}</p></div>
+              <button onClick={() => setRenderModal(null)} disabled={rendering} aria-label="Tutup"><X size={16} /></button>
+            </div>
+            {(() => {
+              const preset = renderPresets.find((p) => p.key === renderModal.preset);
+              return (
+                <div className="space-y-4">
+                  <div className="rounded-lg border border-border bg-background/50 p-3 text-sm">
+                    <p className="font-medium">Preset: {preset?.label ?? renderModal.preset}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">{preset ? `${preset.width}×${preset.height} · rasio ${preset.aspect_ratio}` : ""} · MP4 H.264/AAC · subtitle terbakar · {clip?.caption_style ? "" : ""}smart crop sesuai editor</p>
+                  </div>
+                  <div>
+                    <label className="mb-2 block text-sm font-medium" htmlFor="renderFilename">Nama file output</label>
+                    <Input id="renderFilename" value={renderModal.filename} onChange={(e) => setRenderModal({ ...renderModal, filename: e.target.value })} maxLength={140} disabled={rendering} placeholder="nama-file.mp4" />
+                    <p className="mt-1 text-xs text-muted-foreground">Disimpan di folder <code>output\</code>. Ekstensi otomatis <code>.mp4</code>; bila nama sudah ada, file baru diberi sufiks <code>-2</code>, <code>-3</code>, dst.</p>
+                  </div>
+                  {dirtyCaptions || dirtyStyle || trimDirty ? <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-300"><AlertTriangle size={14} className="mt-0.5 shrink-0" /> Ada perubahan editor yang belum disimpan. Render memakai data yang tersimpan di database.</p> : null}
+                  <div className="flex justify-end gap-2 border-t border-border pt-4">
+                    <Button type="button" variant="outline" onClick={() => setRenderModal(null)} disabled={rendering}>Batal</Button>
+                    <Button type="button" onClick={submitRender} disabled={rendering}>{rendering ? <Loader2 size={15} className="mr-2 animate-spin" /> : <Clapperboard size={15} className="mr-2" />}{rendering ? "Mengantrekan..." : "Mulai Render"}</Button>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
     </>
   );
 }

@@ -1,0 +1,301 @@
+"""Eksekusi FFmpeg untuk satu render job: progress, cancel, timeout, verifikasi output."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+from app.clips.schemas import DEFAULT_CAPTION_STYLE
+from app.core.config import get_settings
+from app.core.errors import AppError, ValidationAppError
+from app.core.jobs import JobRegistry
+from app.core.logging import get_logger
+from app.core.paths import sanitize_filename, validate_managed_path
+from app.rendering.ass import build_ass
+from app.rendering.builder import RenderSpec, build_command
+from app.rendering.crop_expr import build_axis_expression, prepare_crop_keys
+from app.rendering.presets import PRESETS
+from app.smart_crop.geometry import center_plan
+from app.storage.db import session_scope
+from app.storage.models import Clip, RenderJob, RenderOutput, SourceVideo, utcnow
+
+logger = get_logger(__name__)
+
+
+def _set_job(render_job_id: str, **fields) -> None:
+    with session_scope() as session:
+        row = session.get(RenderJob, render_job_id)
+        if row is None:
+            return
+        for key, value in fields.items():
+            setattr(row, key, value)
+
+
+def _terminate(process: subprocess.Popen) -> None:
+    try:
+        process.terminate()
+        process.wait(timeout=5)
+    except Exception:
+        try:
+            process.kill()
+            process.wait(timeout=5)
+        except Exception:  # pragma: no cover
+            logger.warning("Gagal menghentikan proses FFmpeg")
+
+
+def _snapshot(render_job_id: str) -> dict:
+    """Ambil snapshot spec dari DB; edit clip setelah titik ini tidak memengaruhi hasil render."""
+    settings = get_settings()
+    with session_scope() as session:
+        job = session.get(RenderJob, render_job_id)
+        if job is None:
+            raise AppError("RENDER_JOB_NOT_FOUND", "Job render tidak ditemukan.", 404)
+        clip = session.scalars(
+            select(Clip).options(selectinload(Clip.captions)).where(Clip.id == job.clip_id)
+        ).first()
+        if clip is None:
+            raise AppError("CLIP_NOT_FOUND", "Clip tidak ditemukan.", 404)
+        video = session.get(SourceVideo, clip.source_video_id)
+        if video is None:
+            raise AppError("VIDEO_NOT_FOUND", "Video sumber tidak ditemukan.", 404)
+
+        preset = PRESETS.get(job.preset)
+        if preset is None:
+            raise ValidationAppError("INVALID_PRESET", f"Preset '{job.preset}' tidak dikenal.")
+        src_w, src_h = int(video.width or 0), int(video.height or 0)
+        if src_w < 2 or src_h < 2:
+            raise ValidationAppError("INVALID_SOURCE_SIZE", "Resolusi video sumber tidak diketahui; impor ulang video.")
+
+        crop_data = clip.crop_data if isinstance(clip.crop_data, dict) else None
+        use_face_plan = bool(
+            clip.crop_mode == "face" and crop_data and crop_data.get("mode") == "face"
+            and crop_data.get("aspect_ratio") == clip.aspect_ratio and crop_data.get("keyframes")
+        )
+        plan = crop_data if use_face_plan else center_plan(clip.aspect_ratio, src_w, src_h)
+        crop_w, crop_h = int(plan["crop_width"]), int(plan["crop_height"])
+        plan_w = int(plan.get("source_width") or src_w)
+        plan_h = int(plan.get("source_height") or src_h)
+        keys = prepare_crop_keys(list(plan.get("keyframes") or []))
+        x_expr = build_axis_expression(keys, "x", max(0, plan_w - crop_w))
+        y_expr = build_axis_expression(keys, "y", max(0, plan_h - crop_h))
+
+        captions = [{"start_time": c.start_time, "end_time": c.end_time, "text": c.text} for c in sorted(clip.captions, key=lambda c: c.sort_order)]
+        style = {**DEFAULT_CAPTION_STYLE, **(clip.caption_style or {})}
+        source_path = validate_managed_path(video.stored_path, must_exist=True)
+        duration = float(clip.duration or (clip.end_time - clip.start_time))
+        start_time = float(clip.start_time)
+        has_audio = bool(video.has_audio)
+        output_filename = job.output_filename
+
+    workdir = settings.data_path / "work" / "render" / render_job_id
+    if workdir.exists():
+        shutil.rmtree(workdir, ignore_errors=True)
+    workdir.mkdir(parents=True, exist_ok=True)
+    ass_filename = "captions.ass"
+    (workdir / ass_filename).write_text(build_ass(captions, style, preset.width, preset.height), encoding="utf-8")
+
+    spec = RenderSpec(
+        source_path=Path(source_path), workdir=workdir, output_temp=workdir / "render.mp4", ass_filename=ass_filename,
+        start_time=start_time, duration=duration, preset=preset, crop_w=crop_w, crop_h=crop_h,
+        crop_x_expr=x_expr, crop_y_expr=y_expr, has_audio=has_audio,
+        crf=int(settings.render_crf), x264_preset=settings.render_x264_preset, audio_bitrate=settings.render_audio_bitrate,
+    )
+    return {"spec": spec, "workdir": workdir, "duration": duration, "output_filename": output_filename, "preset": preset}
+
+
+def _probe_output(ffprobe: str, path: Path) -> dict:
+    result = subprocess.run(
+        [ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+        capture_output=True, text=True, timeout=60, shell=False,
+    )
+    if result.returncode != 0:
+        raise AppError("RENDER_OUTPUT_INVALID", "Hasil render tidak dapat dibaca oleh FFprobe.", 422)
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise AppError("RENDER_OUTPUT_INVALID", "FFprobe mengembalikan data tidak valid.", 422) from exc
+    video_stream = next((s for s in payload.get("streams", []) if s.get("codec_type") == "video"), None)
+    audio_stream = next((s for s in payload.get("streams", []) if s.get("codec_type") == "audio"), None)
+    if video_stream is None or audio_stream is None:
+        raise AppError("RENDER_OUTPUT_INVALID", "Hasil render tidak memiliki stream video & audio lengkap.", 422)
+    fmt = payload.get("format") or {}
+    duration = float(fmt.get("duration") or 0.0)
+    return {"width": int(video_stream.get("width") or 0), "height": int(video_stream.get("height") or 0), "duration": duration, "size": int(fmt.get("size") or path.stat().st_size)}
+
+
+def _unique_output_path(output_dir: Path, filename: str) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    safe = sanitize_filename(filename, default="clip.mp4")
+    stem, suffix = (safe[:-4], safe[-4:]) if safe.lower().endswith(".mp4") else (safe, ".mp4")
+    candidate = output_dir / f"{stem}{suffix}"
+    counter = 2
+    while candidate.exists():
+        candidate = output_dir / f"{stem}-{counter}{suffix}"
+        counter += 1
+    return candidate
+
+
+def _parse_progress_line(line: str) -> tuple[str, float] | None:
+    text = (line or "").strip()
+    if text.startswith("out_time_us=") or text.startswith("out_time_ms="):
+        try:
+            return "time", max(0.0, int(text.split("=", 1)[1]) / 1_000_000.0)
+        except ValueError:
+            return None
+    if text.startswith("out_time="):
+        value = text.split("=", 1)[1].strip()
+        try:
+            hours, minutes, seconds = value.split(":")
+            return "time", max(0.0, int(hours) * 3600 + int(minutes) * 60 + float(seconds))
+        except ValueError:
+            return None
+    if text == "progress=end":
+        return "end", 1.0
+    return None
+
+
+def _fail(render_job_id: str, jobs: JobRegistry, code: str, message: str) -> None:
+    _set_job(render_job_id, status="failed", error_code=code, error_message=message, message=message, finished_at=utcnow())
+    try:
+        jobs.fail(render_job_id, code, message)
+    except AppError:
+        pass
+
+
+def _cancel(render_job_id: str, jobs: JobRegistry) -> None:
+    _set_job(render_job_id, status="cancelled", message="Dibatalkan oleh pengguna", finished_at=utcnow())
+    try:
+        jobs.cancel(render_job_id)
+    except AppError:
+        pass
+
+
+def _render_sync(render_job_id: str, jobs: JobRegistry, snapshot: dict) -> None:
+    spec: RenderSpec = snapshot["spec"]
+    duration: float = snapshot["duration"]
+    preset = snapshot["preset"]
+    settings = get_settings()
+    ffmpeg = settings.resolve_ffmpeg("ffmpeg")
+    ffprobe = settings.resolve_ffmpeg("ffprobe")
+    if not ffmpeg or not ffprobe:
+        raise AppError("FFMPEG_NOT_FOUND", "FFmpeg/FFprobe tidak ditemukan. Jalankan scripts\\setup.ps1.", 503)
+
+    args = build_command(ffmpeg, spec)
+    stderr_path = spec.workdir / "ffmpeg.stderr.log"
+    started = time.monotonic()
+    last_progress = -1.0
+    timed_out = False
+    with stderr_path.open("w", encoding="utf-8", errors="replace") as stderr_file:
+        process = subprocess.Popen(args, cwd=str(spec.workdir), stdout=subprocess.PIPE, stderr=stderr_file, text=True, encoding="utf-8", errors="replace", shell=False)
+        try:
+            assert process.stdout is not None
+            for line in process.stdout:
+                if jobs.is_cancelled(render_job_id):
+                    _terminate(process)
+                    _cancel(render_job_id, jobs)
+                    return
+                if time.monotonic() - started > settings.render_timeout_seconds:
+                    timed_out = True
+                    _terminate(process)
+                    break
+                parsed = _parse_progress_line(line)
+                if parsed is None:
+                    continue
+                kind, seconds = parsed
+                if kind == "end":
+                    continue
+                progress = min(99.0, seconds / duration * 100.0) if duration > 0 else 0.0
+                if progress - last_progress >= 1.0 or progress >= 99.0:
+                    last_progress = progress
+                    message = f"Merender… {int(seconds // 60):02d}:{int(seconds % 60):02d} / {int(duration // 60):02d}:{int(duration % 60):02d}"
+                    _set_job(render_job_id, progress=round(progress, 1), message=message)
+                    jobs.update_progress(render_job_id, progress, message)
+            exit_code = process.wait(timeout=30)
+        finally:
+            if process.poll() is None:
+                _terminate(process)
+            if process.stdout is not None:
+                process.stdout.close()
+
+    if jobs.is_cancelled(render_job_id):
+        _cancel(render_job_id, jobs)
+        return
+    if timed_out:
+        raise AppError("RENDER_TIMEOUT", f"Render melewati batas waktu {settings.render_timeout_seconds} detik.", 408)
+    if exit_code != 0:
+        stderr_tail = stderr_path.read_text(encoding="utf-8", errors="replace").strip()[-500:]
+        logger.warning("FFmpeg gagal untuk job %s (exit %s): %s", render_job_id, exit_code, stderr_tail)
+        raise AppError("FFMPEG_FAILED", "FFmpeg gagal merender clip. Periksa logs\\engine.log untuk detail.", 422, {"stderr": stderr_tail})
+    if not spec.output_temp.is_file() or spec.output_temp.stat().st_size == 0:
+        raise AppError("RENDER_OUTPUT_INVALID", "File hasil render tidak ditemukan atau kosong.", 422)
+
+    info = _probe_output(ffprobe, spec.output_temp)
+    if info["width"] != preset.width or info["height"] != preset.height:
+        raise AppError("RENDER_OUTPUT_INVALID", f"Resolusi hasil render {info['width']}×{info['height']} tidak sesuai preset {preset.width}×{preset.height}.", 422)
+    if abs(info["duration"] - duration) > 0.75:
+        raise AppError("RENDER_OUTPUT_INVALID", f"Durasi hasil render {info['duration']:.2f} dtk tidak sesuai durasi clip {duration:.2f} dtk.", 422)
+    if info["size"] <= 0:
+        raise AppError("RENDER_OUTPUT_INVALID", "Ukuran file hasil render tidak valid.", 422)
+
+    final_path = _unique_output_path(settings.output_path, snapshot["output_filename"])
+    shutil.move(str(spec.output_temp), str(final_path))
+    validate_managed_path(final_path, must_exist=True)
+
+    with session_scope() as session:
+        row = session.get(RenderJob, render_job_id)
+        if row is None:
+            final_path.unlink(missing_ok=True)
+            raise AppError("RENDER_JOB_NOT_FOUND", "Job render tidak ditemukan.", 404)
+        output = RenderOutput(
+            render_job_id=render_job_id, file_path=str(final_path), file_size_bytes=final_path.stat().st_size,
+            width=info["width"], height=info["height"], duration_seconds=round(info["duration"], 3),
+        )
+        session.add(output)
+        session.flush()
+        row.status = "completed"
+        row.progress = 100.0
+        row.message = "Render selesai"
+        row.error_code = None
+        row.error_message = None
+        row.finished_at = utcnow()
+        result = {
+            "render_job_id": render_job_id,
+            "output": {
+                "id": output.id, "file_path": output.file_path, "filename": final_path.name,
+                "width": output.width, "height": output.height, "duration_seconds": output.duration_seconds,
+                "file_size_bytes": output.file_size_bytes,
+            },
+        }
+    jobs.complete(render_job_id, result, "Render selesai")
+
+
+def run_render(render_job_id: str, jobs: JobRegistry) -> None:
+    """Entry point worker (sinkron, dijalankan di thread). Tidak pernah melempar keluar."""
+    workdir: Path | None = None
+    try:
+        if jobs.is_cancelled(render_job_id):
+            _cancel(render_job_id, jobs)
+            return
+        snapshot = _snapshot(render_job_id)
+        workdir = snapshot["workdir"]
+        _set_job(render_job_id, status="processing", started_at=utcnow(), error_code=None, error_message=None, message="Menyiapkan render…", progress=0.0)
+        jobs.mark_processing(render_job_id, "Menyiapkan render…")
+        _render_sync(render_job_id, jobs, snapshot)
+    except AppError as exc:
+        logger.warning("Render job %s gagal: %s — %s", render_job_id, exc.code, exc.message)
+        _fail(render_job_id, jobs, exc.code, exc.message)
+    except Exception as exc:  # pragma: no cover - pengaman terakhir
+        logger.exception("Render job %s gagal tak terduga", render_job_id)
+        _fail(render_job_id, jobs, "RENDER_FAILED", "Render gagal karena kesalahan internal. Periksa logs\\engine.log.")
+    finally:
+        if workdir is not None:
+            shutil.rmtree(workdir, ignore_errors=True)
+        elif workdir is None:
+            settings = get_settings()
+            shutil.rmtree(settings.data_path / "work" / "render" / render_job_id, ignore_errors=True)
