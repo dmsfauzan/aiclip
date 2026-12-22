@@ -15,6 +15,15 @@ export function EngineProvider({ children }: { children: React.ReactNode }) {
   const setWsStatus = useAppStore((s) => s.setWsStatus);
   const applyJobEvent = useAppStore((s) => s.applyJobEvent);
   const setPrefs = useAppStore((s) => s.setPrefs);
+  const setTheme = useAppStore((s) => s.setTheme);
+
+  useEffect(() => {
+    let saved: string | null = null;
+    try { saved = window.localStorage.getItem("clipforge:theme"); } catch { /* ignore */ }
+    const initial = saved === "light" ? "light" : "dark";
+    document.documentElement.classList.toggle("dark", initial === "dark");
+    useAppStore.setState({ theme: initial });
+  }, [setTheme]);
 
   useEffect(() => {
     let cancelled = false;

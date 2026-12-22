@@ -82,12 +82,29 @@ export default function AISettingsPage() {
     };
   }
 
+  const trimmedKey = apiKey.trim();
+  const dirtyForm = !!settings && (
+    provider !== settings.provider || model !== settings.model || baseUrl !== settings.base_url
+    || Number(temperature) !== Number(settings.temperature)
+    || (maxTokens.trim() ? Number(maxTokens) : null) !== settings.max_tokens
+    || trimmedKey.length > 0
+  );
+
   async function onTest() {
     setBusy(true);
     setStatus(null);
+    setError("");
     try {
       const result = await testAISettings(payload() as Record<string, unknown>);
-      setStatus({ ok: result.available, text: `${result.message}${result.latency_ms ? ` (${result.latency_ms} ms)` : ""}` });
+      if (result.available) {
+        // Test sukses: simpan pengaturan (termasuk API key yang baru diketik) agar status "Tersimpan" konsisten.
+        const saved = await saveAISettings(payload() as Record<string, unknown>);
+        setSettings(saved);
+        applyToForm(saved);
+        setStatus({ ok: true, text: `${result.message}${result.latency_ms ? ` (${result.latency_ms} ms)` : ""} · Pengaturan & API key tersimpan lokal.` });
+      } else {
+        setStatus({ ok: false, text: `${result.message} — pengaturan belum disimpan.` });
+      }
     } catch (e) {
       setStatus({ ok: false, text: e instanceof Error ? e.message : "Test koneksi gagal." });
     } finally {
@@ -167,6 +184,11 @@ export default function AISettingsPage() {
                 <Input id="maxTokens" type="number" min={1} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} placeholder="1024" />
               </div>
             </div>
+            {dirtyForm && !busy && (
+              <p className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-300">
+                <XCircle size={14} className="shrink-0" /> Ada perubahan belum disimpan. Klik <strong>Simpan Pengaturan</strong> atau <strong>Test Connection</strong> (jika koneksi berhasil, pengaturan otomatis disimpan).
+              </p>
+            )}
             <div className="flex flex-wrap gap-3 border-t border-border pt-5">
               <Button type="submit" disabled={busy}><Save size={15} className="mr-2" /> Simpan Pengaturan</Button>
               <Button type="button" variant="outline" onClick={onTest} disabled={busy}><PlugZap size={15} className="mr-2" /> Test Connection</Button>
@@ -184,8 +206,18 @@ export default function AISettingsPage() {
               <p className="mb-4 mt-1 text-sm text-muted-foreground">Ditampilkan pada dashboard.</p>
               <div className="space-y-3 text-sm">
                 <Row label="Provider aktif" value={provider === "ollama" ? "Ollama" : "9Router"} />
-                <Row label="API key" value={settings.api_key_configured ? `Tersimpan (${settings.api_key_hint ?? "••••"})` : provider === "9router" ? "Belum diatur" : "Tidak diperlukan"} />
+                <Row
+                  label="API key"
+                  value={provider === "ollama"
+                    ? "Tidak diperlukan"
+                    : trimmedKey.length > 0
+                      ? "Belum disimpan — klik Simpan/Test"
+                      : settings.api_key_configured
+                        ? `Tersimpan (${settings.api_key_hint ?? "••••"})`
+                        : "Belum diatur"}
+                />
                 <Row label="Status" value={status ? (status.ok ? "Terhubung" : "Tidak tersedia") : "Belum dites"} />
+                <Row label="Tersimpan" value={dirtyForm ? "Ada perubahan belum disimpan" : "Ya, sesuai form"} />
               </div>
             </Card>
             <Card className="p-6 text-sm leading-6 text-muted-foreground">

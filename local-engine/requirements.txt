@@ -8,7 +8,7 @@ cryptography==44.0.0
 httpx==0.28.1
 python-multipart==0.0.20
 pytest==8.3.4
-yt-dlp==2025.1.15
+yt-dlp==2026.12.12
 faster-whisper==1.1.1
 # PyAV 19+ menghapus argumen metadata_errors yang masih dipakai faster-whisper 1.1.1
 av==14.1.0

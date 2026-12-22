@@ -365,3 +365,33 @@ def test_download_direct_writes_file_and_progress(local_http_server, tmp_path, m
     from app.core.config import get_settings
 
     get_settings.cache_clear()
+
+def test_ytdlp_command_has_format_fallback_and_ffmpeg_location(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    from app import video_import
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    captured: dict = {}
+
+    class FakeProc:
+        stdout = iter(["[download]  50.0% of ~10MiB"])
+
+        def wait(self, timeout=None):
+            (tmp_path / "source.mp4").write_bytes(b"x")
+            return 0
+
+    def fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        assert kwargs.get("shell") is False
+        return FakeProc()
+
+    monkeypatch.setattr(video_import.subprocess, "Popen", fake_popen)
+    jobs = type("J", (), {"is_cancelled": staticmethod(lambda job_id: False), "update_progress": staticmethod(lambda *a, **k: None)})()
+    assert video_import._run_ytdlp("https://youtu.be/abc", tmp_path, "job1", jobs) == "source.mp4"
+    command = captured["cmd"]
+    fmt = command[command.index("-f") + 1]
+    assert "bestvideo[height<=1080]+bestaudio" in fmt and fmt.endswith("/best")
+    assert "--ffmpeg-location" in command
+    assert command[-1] == "https://youtu.be/abc"
+    get_settings.cache_clear()

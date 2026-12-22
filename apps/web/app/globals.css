@@ -16,9 +16,29 @@
   --accent-foreground: 210 24% 96%;
 }
 
+html:not(.dark) {
+  --background: 210 33% 98%;
+  --foreground: 222 32% 12%;
+  --muted: 214 28% 93%;
+  --muted-foreground: 215 16% 42%;
+  --card: 0 0% 100%;
+  --card-foreground: 222 32% 12%;
+  --border: 214 24% 84%;
+  --primary: 194 96% 38%;
+  --primary-foreground: 0 0% 100%;
+  --accent: 252 68% 56%;
+  --accent-foreground: 0 0% 100%;
+}
+
 * { @apply border-border; }
 html, body { min-height: 100%; }
 body { @apply bg-background text-foreground antialiased; background-image: radial-gradient(circle at 75% 0%, hsl(188 70% 20% / .10), transparent 32rem), radial-gradient(circle at 0% 100%, hsl(262 70% 30% / .08), transparent 28rem); }
+html:not(.dark) body { background-image: radial-gradient(circle at 75% 0%, hsl(194 80% 55% / .10), transparent 32rem), radial-gradient(circle at 0% 100%, hsl(252 70% 65% / .08), transparent 28rem); }
+html:not(.dark) .text-amber-300, html:not(.dark) .text-amber-200 { color: #92400e; }
+html:not(.dark) .text-emerald-300, html:not(.dark) .text-emerald-200 { color: #047857; }
+html:not(.dark) .text-red-300, html:not(.dark) .text-red-200 { color: #b91c1c; }
+html:not(.dark) .text-sky-300 { color: #0369a1; }
+html:not(.dark) .shadow-glow { box-shadow: 0 0 30px hsl(194 96% 38% / .16); }
 button, input, textarea, select { font: inherit; }
 ::selection { background: hsl(var(--primary) / .3); }
 

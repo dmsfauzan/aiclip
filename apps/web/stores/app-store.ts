@@ -16,6 +16,8 @@ type AppState = {
   jobEvents: Record<string, JobEvent>;
   jobTick: number;
   renderTick: number;
+  theme: "dark" | "light";
+  setTheme: (theme: "dark" | "light") => void;
   setToken: (token: string) => void;
   refresh: () => Promise<void>;
   setWsStatus: (status: WsStatus) => void;
@@ -33,6 +35,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   jobEvents: {},
   jobTick: 0,
   renderTick: 0,
+  theme: "dark",
+  setTheme: (theme) => {
+    try { window.localStorage.setItem("clipforge:theme", theme); } catch { /* ignore */ }
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    set({ theme });
+  },
   setToken: (token) => { setEngineToken(token); set({ engineToken: token }); },
   refresh: async () => {
     set({ refreshing: true });

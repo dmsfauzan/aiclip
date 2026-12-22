@@ -351,7 +351,19 @@ def _run_ytdlp(url: str, destination: Path, job_id: str, jobs: JobRegistry) -> s
     ensure_free_space(min(_max_bytes(), 1024 * 1024 * 1024), path=destination, reserve_mb=settings.disk_reserve_mb)
     python = os.sys.executable
     output_template = str(destination / "source.%(ext)s")
-    command = [python, "-m", "yt_dlp", "--no-playlist", "--no-part", "--restrict-filenames", "--max-filesize", f"{settings.max_video_size_mb}M", "-f", f"bestvideo[height<={settings.ytdlp_max_height}]+bestaudio/best[height<={settings.ytdlp_max_height}]", "--merge-output-format", "mp4", "-o", output_template, url]
+    format_selector = (
+        f"bestvideo[height<={settings.ytdlp_max_height}]+bestaudio/"
+        f"best[height<={settings.ytdlp_max_height}]/bestvideo+bestaudio/best"
+    )
+    command = [
+        python, "-m", "yt_dlp", "--no-playlist", "--no-part", "--restrict-filenames",
+        "--max-filesize", f"{settings.max_video_size_mb}M", "-f", format_selector,
+        "--merge-output-format", "mp4", "-o", output_template,
+    ]
+    ffmpeg_path = settings.resolve_ffmpeg("ffmpeg")
+    if ffmpeg_path:
+        command += ["--ffmpeg-location", str(Path(ffmpeg_path).parent)]
+    command.append(url)
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, shell=False)
     lines: list[str] = []
     try:
@@ -369,7 +381,12 @@ def _run_ytdlp(url: str, destination: Path, job_id: str, jobs: JobRegistry) -> s
         process.kill()
         raise AppError("DOWNLOAD_TIMEOUT", "Download platform melewati batas waktu.", 408) from exc
     if code != 0:
-        raise AppError("PLATFORM_DOWNLOAD_FAILED", "yt-dlp gagal mengunduh URL. Pastikan video publik dan tidak dilindungi DRM.", 422, {"output": "\n".join(lines[-5:])})
+        reason = next((line for line in reversed(lines) if "ERROR" in line), lines[-1] if lines else "")
+        reason = reason.replace(url, "[url]")[:300]
+        message = "yt-dlp gagal mengunduh URL. Pastikan video publik dan tidak dilindungi DRM."
+        if reason:
+            message = f"{message} Detail: {reason}"
+        raise AppError("PLATFORM_DOWNLOAD_FAILED", message, 422, {"output": "\n".join(lines[-5:])})
     files = list(destination.glob("source.*"))
     if not files:
         raise AppError("PLATFORM_OUTPUT_MISSING", "yt-dlp selesai tetapi file video tidak ditemukan.", 422)
