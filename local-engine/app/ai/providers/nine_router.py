@@ -23,7 +23,8 @@ def _extract_content(data: dict) -> str:
     if isinstance(content, list):
         content = "".join(part.get("text", "") if isinstance(part, dict) else str(part) for part in content)
     if content is None:
-        raise ValueError("respons tidak memiliki content")
+        fields = ", ".join(sorted(k for k in message.keys() if k != "role")) or "tidak ada"
+        raise ValueError(f"respons tidak memiliki content (field tersedia: {fields})")
     return str(content)
 
 
@@ -109,16 +110,24 @@ class NineRouterProvider(AIProvider):
             payload["response_format"] = {"type": "json_object"}
         try:
             async with httpx.AsyncClient(timeout=self.config.timeout_seconds) as client:
-                try:
-                    data, _raw = await self._post(client, payload)
-                except ValueError:
-                    if not (json_mode and "response_format" in payload):
-                        raise
-                    # Sebagian router/model menolak response_format dan membalas kosong/non-JSON: coba ulang tanpa response_format.
+                if json_mode and "response_format" in payload:
                     retry_payload = {k: v for k, v in payload.items() if k != "response_format"}
-                    data, _raw = await self._post(client, retry_payload)
-                text = _extract_content(data)
-                return ProviderResponse(str(text), self.name, self.config.model, data)
+                    try:
+                        data, _raw = await self._post(client, payload)
+                        text = _extract_content(data).strip()
+                    except ValueError:
+                        text = ""
+                    if not text:
+                        # Model reasoning (mis. di balik 9Router) sering menghabiskan token pada reasoning_content
+                        # saat response_format aktif sehingga content kosong. Coba ulang tanpa response_format.
+                        data, _raw = await self._post(client, retry_payload)
+                        text = _extract_content(data).strip()
+                        if not text:
+                            raise ValueError("respons 9Router memiliki content kosong meskipun tanpa response_format")
+                else:
+                    data, _raw = await self._post(client, payload)
+                    text = _extract_content(data).strip()
+                return ProviderResponse(text, self.name, self.config.model, data)
         except RuntimeError:
             raise
         except (httpx.HTTPError, ValueError) as exc:
