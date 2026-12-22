@@ -1,6 +1,7 @@
 """Provider 9Router melalui OpenAI-compatible Chat Completions API."""
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 
@@ -61,6 +62,26 @@ def _parse_body(raw_text: str, status: int, content_type: str) -> dict:
     return data
 
 
+def _json_from_reasoning(data: dict) -> str:
+    """Beberapa model reasoning menaruh jawaban JSON di reasoning_content saat content kosong."""
+    choices = data.get("choices") or []
+    if not choices:
+        return ""
+    message = choices[0].get("message") or {}
+    reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+    if not isinstance(reasoning, str):
+        return ""
+    start, end = reasoning.find("{"), reasoning.rfind("}")
+    if start < 0 or end <= start:
+        return ""
+    fragment = reasoning[start:end + 1]
+    try:
+        parsed = json.loads(fragment)
+    except ValueError:
+        return ""
+    return json.dumps(parsed, ensure_ascii=False)
+
+
 class NineRouterProvider(AIProvider):
     name = "9router"
 
@@ -108,26 +129,48 @@ class NineRouterProvider(AIProvider):
             payload["max_tokens"] = self.config.max_tokens
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        # Strategi berlapis: model reasoning di balik 9Router kadang membalas content kosong
+        # (token habis di reasoning_content) atau menolak response_format.
+        base_retry = {k: v for k, v in payload.items() if k != "response_format"}
+        base_retry["temperature"] = 0
+        base_retry["max_tokens"] = max(2048, int(self.config.max_tokens or 0))
+        deeper_retry = {**base_retry, "max_tokens": max(4096, int(base_retry["max_tokens"]) * 2)}
+        attempts: list[dict] = [payload]
+        if json_mode and "response_format" in payload:
+            attempts += [base_retry, deeper_retry]
+        else:
+            attempts += [deeper_retry]
+        last_error: Exception | None = None
         try:
             async with httpx.AsyncClient(timeout=self.config.timeout_seconds) as client:
-                if json_mode and "response_format" in payload:
-                    retry_payload = {k: v for k, v in payload.items() if k != "response_format"}
+                for index, attempt_payload in enumerate(attempts):
+                    if index > 0:
+                        await asyncio.sleep(0.3)
                     try:
-                        data, _raw = await self._post(client, payload)
+                        data, _raw = await self._post(client, attempt_payload)
+                    except ValueError as exc:
+                        last_error = exc
+                        continue
+                    except RuntimeError as exc:
+                        if index == 0 and json_mode and "response_format" in payload and ("HTTP 400" in str(exc) or "HTTP 422" in str(exc)):
+                            last_error = exc
+                            continue
+                        raise
+                    try:
                         text = _extract_content(data).strip()
-                    except ValueError:
+                    except ValueError as exc:
+                        last_error = exc
                         text = ""
-                    if not text:
-                        # Model reasoning (mis. di balik 9Router) sering menghabiskan token pada reasoning_content
-                        # saat response_format aktif sehingga content kosong. Coba ulang tanpa response_format.
-                        data, _raw = await self._post(client, retry_payload)
-                        text = _extract_content(data).strip()
-                        if not text:
-                            raise ValueError("respons 9Router memiliki content kosong meskipun tanpa response_format")
-                else:
-                    data, _raw = await self._post(client, payload)
-                    text = _extract_content(data).strip()
-                return ProviderResponse(text, self.name, self.config.model, data)
+                    if text:
+                        return ProviderResponse(text, self.name, self.config.model, data)
+                    reasoning_json = _json_from_reasoning(data)
+                    if reasoning_json:
+                        return ProviderResponse(reasoning_json, self.name, self.config.model, data)
+                    if last_error is None:
+                        last_error = ValueError("respons 9Router memiliki content kosong")
+                if last_error is None:
+                    last_error = ValueError("respons 9Router memiliki content kosong")
+                raise last_error
         except RuntimeError:
             raise
         except (httpx.HTTPError, ValueError) as exc:

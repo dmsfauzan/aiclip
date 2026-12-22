@@ -405,6 +405,40 @@ def test_nine_router_missing_content_lists_fields(monkeypatch):
     assert "sk-test" not in message
 
 
+def test_nine_router_extracts_json_from_reasoning_content_when_content_empty(monkeypatch):
+    from app.ai.providers import nine_router
+    from app.ai.providers.base import ProviderConfig
+
+    payloads: list[dict] = []
+
+    class FakeResponse:
+        text = json.dumps({"choices": [{"message": {"role": "assistant", "content": "", "reasoning_content": "Let me think... {\"candidates\": []} done"}}]})
+        status_code = 200
+        headers = {"content-type": "application/json"}
+
+        def raise_for_status(self):
+            return None
+
+    class FakeClient:
+        def __init__(self, timeout=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            payloads.append(dict(json))
+            return FakeResponse()
+
+    monkeypatch.setattr(nine_router.httpx, "AsyncClient", FakeClient)
+    config = ProviderConfig(provider="9router", model="assist", base_url="http://127.0.0.1:20128/v1", api_key="sk-test", timeout_seconds=10)
+    response = asyncio.run(nine_router.NineRouterProvider(config).complete("halo", "sys", json_mode=True))
+    assert json.loads(response.text) == {"candidates": []}
+
+
 def test_nine_router_handles_sse_stream_content(monkeypatch):
     from app.ai.providers import nine_router
     from app.ai.providers.base import ProviderConfig
