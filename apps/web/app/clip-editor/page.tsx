@@ -983,11 +983,8 @@ export default function ClipEditorPage() {
                 {/* Timeline: filmstrip, waveform, blok caption, playhead, drag trim */}
                 <div className="mt-3 rounded-xl border border-border bg-background/50 p-2.5">
                   <div className="mb-2 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-[.14em] text-muted-foreground">Timeline {timelineBusy && <Loader2 size={11} className="ml-1 inline animate-spin" />}</span>
-                    <div className="flex items-center gap-1.5">
-                      <button type="button" onClick={() => setSnapEnabled((v) => !v)} className={cn("rounded-md border px-2 py-0.5 text-[10px] transition", snapEnabled ? "border-primary/50 bg-primary/10 text-primary" : "border-border text-muted-foreground")}>Snap {snapEnabled ? "ON" : "OFF"}</button>
-                      <span className="text-[10px] text-muted-foreground">Space · I · O · ←/→ · Ctrl+Z</span>
-                    </div>
+                    <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-semibold uppercase tracking-[.14em] text-muted-foreground">Timeline{timelineBusy && <Loader2 size={11} className="animate-spin" />}</span>
+                    <button type="button" onClick={() => setSnapEnabled((v) => !v)} className={cn("shrink-0 whitespace-nowrap rounded-md border px-2 py-0.5 text-[10px] transition", snapEnabled ? "border-primary/50 bg-primary/10 text-primary" : "border-border text-muted-foreground hover:bg-muted")}>Snap {snapEnabled ? "ON" : "OFF"}</button>
                   </div>
                   <div className="overflow-x-auto">
                   <div ref={trackRef} onPointerDown={onTimelinePointerDown} className="relative cursor-pointer select-none overflow-hidden rounded-lg border border-border bg-black/50" style={{ width: `${timelineZoom * 100}%`, minWidth: "100%" }}>
@@ -1023,17 +1020,16 @@ export default function ClipEditorPage() {
                     <div role="slider" aria-label="Geser end klip" tabIndex={-1} onPointerDown={(e) => startTrimDrag("end", e)} className="absolute bottom-0 right-0 top-0 z-20 flex w-5 cursor-ew-resize items-center justify-center bg-primary/25 hover:bg-primary/40"><span className="h-8 w-1 rounded-full bg-primary" /></div>
                   </div>
                   </div>
-                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                    <span>{formatTimecode(clip.start_time)}</span>
-                    <div className="flex items-center gap-1">
+                  <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                    <span className="whitespace-nowrap font-mono">{formatTimecode(clip.start_time)} – {formatTimecode(clip.end_time)}</span>
+                    <div className="flex shrink-0 items-center gap-1">
                       <span className="mr-1">Zoom</span>
-                      <button type="button" onClick={() => setTimelineZoom((z) => Math.max(1, round3(z - 0.5)))} className="rounded border border-border px-1.5 hover:bg-muted" aria-label="Zoom out timeline">−</button>
+                      <button type="button" onClick={() => setTimelineZoom((z) => Math.max(1, round3(z - 0.5)))} className="grid size-5 place-items-center rounded border border-border hover:bg-muted" aria-label="Zoom out timeline">−</button>
                       <span className="w-8 text-center font-mono">{timelineZoom.toFixed(1)}×</span>
-                      <button type="button" onClick={() => setTimelineZoom((z) => Math.min(6, z + 0.5))} className="rounded border border-border px-1.5 hover:bg-muted" aria-label="Zoom in timeline">+</button>
+                      <button type="button" onClick={() => setTimelineZoom((z) => Math.min(6, z + 0.5))} className="grid size-5 place-items-center rounded border border-border hover:bg-muted" aria-label="Zoom in timeline">+</button>
                     </div>
-                    <span>Geser blok caption untuk memindah · tepi blok untuk resize · drag tepi klip untuk trim</span>
-                    <span>{formatTimecode(clip.end_time)}</span>
                   </div>
+                  <p className="mt-1.5 text-[10px] leading-4 text-muted-foreground">Klik timeline untuk seek · geser blok caption untuk memindah · tepi blok untuk resize · tepi klip untuk trim · Space · I · O · ←/→ · Ctrl+Z</p>
                 </div>
               </>
             ) : (
@@ -1048,11 +1044,13 @@ export default function ClipEditorPage() {
             <div className="grid flex-1 place-items-center text-center text-sm text-muted-foreground">Belum ada clip yang dipilih.</div>
           ) : (
             <>
-              <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-border pb-4">
-                {([["trim", "Trim & Rasio", Scissors], ["captions", "Subtitle", FileText], ["style", "Style Subtitle", Type], ["crop", "Smart Crop", Crop], ["audio", "Audio", Film], ["overlay", "Overlay", Sparkles], ["copy", "AI Copy", Type]] as const).map(([key, label, Icon]) => (
-                  <button key={key} type="button" onClick={() => setTab(key)} className={cn("flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition", tab === key ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground")}><Icon size={15} />{label}{key === "captions" && dirtyCaptions && <span className="size-1.5 rounded-full bg-amber-400" />}{key === "style" && dirtyStyle && <span className="size-1.5 rounded-full bg-amber-400" />}</button>
-                ))}
-                <Button type="button" className="ml-auto" onClick={() => openRenderModal(clip)}><Clapperboard size={15} className="mr-2" />Render Clip</Button>
+              <div className="mb-4 flex items-center gap-2 border-b border-border pb-3">
+                <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto pb-1 [scrollbar-width:thin]">
+                  {([["trim", "Trim & Rasio", Scissors], ["captions", "Subtitle", FileText], ["style", "Style Subtitle", Type], ["crop", "Smart Crop", Crop], ["audio", "Audio", Film], ["overlay", "Overlay", Sparkles], ["copy", "AI Copy", Type]] as const).map(([key, label, Icon]) => (
+                    <button key={key} type="button" onClick={() => setTab(key)} title={label} className={cn("flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-[13px] transition", tab === key ? "bg-primary/10 font-medium text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground")}><Icon size={14} />{label}{key === "captions" && dirtyCaptions && <span className="size-1.5 rounded-full bg-amber-400" />}{key === "style" && dirtyStyle && <span className="size-1.5 rounded-full bg-amber-400" />}{key === "audio" && dirtyExtras && <span className="size-1.5 rounded-full bg-amber-400" />}</button>
+                  ))}
+                </div>
+                <Button type="button" className="shrink-0 px-3 py-2 text-[13px]" onClick={() => openRenderModal(clip)}><Clapperboard size={14} className="mr-1.5" /><span className="hidden sm:inline">Render Clip</span><span className="sm:hidden">Render</span></Button>
               </div>
 
               {tab === "trim" && (
@@ -1158,32 +1156,88 @@ export default function ClipEditorPage() {
 
               {tab === "style" && (
                 <div className="space-y-5">
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div><label className="mb-2 block text-sm font-medium" htmlFor="fontFamily">Font</label><select id="fontFamily" value={style.font_family} onChange={(e) => updateStyle("font_family", e.target.value)} className="select">{FONTS.map((font) => <option key={font} value={font} style={{ fontFamily: font }}>{font}</option>)}</select></div>
-                    <div><label className="mb-2 block text-sm font-medium" htmlFor="captionMode">Mode caption</label><select id="captionMode" value={captionMode} onChange={(e) => { pushHistory(); setCaptionMode(e.target.value); setDirtyStyle(true); }} className="select">{Object.entries(CAPTION_MODE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></div>
-                    <div><label className="mb-2 block text-sm font-medium" htmlFor="captionTemplate">Template</label><select id="captionTemplate" value={templateId} onChange={(e) => applyTemplate(e.target.value)} className="select"><option value="">Custom / default</option>{templates.map((template) => <option key={template.id} value={template.id}>{template.name}{template.is_builtin ? " · built-in" : ""}</option>)}</select><div className="mt-2 flex gap-2"><Button type="button" variant="outline" className="px-2 py-1 text-[11px]" onClick={saveCurrentAsTemplate}><Save size={12} className="mr-1" />Simpan template</Button>{templateId && !templates.find((t) => t.id === templateId)?.is_builtin && <button type="button" onClick={() => removeCustomTemplate(templateId, templates.find((t) => t.id === templateId)?.name || "template")} className="text-[11px] text-red-300 hover:underline">Hapus custom</button>}</div></div>
-                    <div><label className="mb-2 block text-sm font-medium" htmlFor="fontSize">Ukuran font: {style.font_size}px <span className="text-xs font-normal text-muted-foreground">(kanvas {dims[0]}px)</span></label><input id="fontSize" type="range" min={24} max={120} step={1} value={style.font_size} onChange={(e) => updateStyle("font_size", Number(e.target.value))} className="w-full accent-[hsl(var(--primary))]" /></div>
-                  </div>
-                  <div className="flex flex-wrap gap-5">
-                    <Toggle label="Bold" checked={style.bold} onChange={(v) => updateStyle("bold", v)} />
-                    <Toggle label="HURUF BESAR" checked={style.uppercase} onChange={(v) => updateStyle("uppercase", v)} />
-                  </div>
-                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    <ColorField id="textColor" label="Warna teks" value={style.text_color} onChange={(v) => updateStyle("text_color", v)} />
-                    <ColorField id="highlightColor" label="Warna highlight (kata aktif)" value={style.highlight_color} onChange={(v) => updateStyle("highlight_color", v)} />
-                    <ColorField id="outlineColor" label="Warna outline" value={style.outline_color} onChange={(v) => updateStyle("outline_color", v)} />
-                    <ColorField id="bgColor" label="Warna background" value={style.background_color} onChange={(v) => updateStyle("background_color", v)} />
-                  </div>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div><label className="mb-2 block text-sm font-medium" htmlFor="outlineWidth">Tebal outline: {style.outline_width}px</label><input id="outlineWidth" type="range" min={0} max={10} step={1} value={style.outline_width} onChange={(e) => updateStyle("outline_width", Number(e.target.value))} className="w-full accent-[hsl(var(--primary))]" /></div>
-                    <div><label className="mb-2 block text-sm font-medium" htmlFor="bgOpacity">Opacity background: {Math.round(style.background_opacity * 100)}% {style.background_opacity === 0 && <span className="text-xs font-normal text-muted-foreground">(tanpa background)</span>}</label><input id="bgOpacity" type="range" min={0} max={0.85} step={0.05} value={style.background_opacity} onChange={(e) => updateStyle("background_opacity", Number(e.target.value))} className="w-full accent-[hsl(var(--primary))]" /></div>
-                  </div>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div><span className="mb-2 block text-sm font-medium">Posisi subtitle</span><div className="grid grid-cols-3 gap-2">{(["top", "middle", "bottom"] as const).map((position) => <button key={position} type="button" onClick={() => updateStyle("position", position)} className={cn("rounded-lg border px-3 py-2 text-sm transition", style.position === position ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground hover:bg-muted")}>{{ top: "Atas", middle: "Tengah", bottom: "Bawah" }[position]}</button>)}</div></div>
-                    <div><label className="mb-2 block text-sm font-medium" htmlFor="marginV">Margin vertikal: {style.margin_v}%</label><input id="marginV" type="range" min={3} max={30} step={1} value={style.margin_v} onChange={(e) => updateStyle("margin_v", Number(e.target.value))} className="w-full accent-[hsl(var(--primary))]" /></div>
-                  </div>
-                  <div className="rounded-lg border border-border bg-background/50 p-3 text-xs leading-5 text-muted-foreground">Preview di panel kiri memakai video asli dengan skala font relatif terhadap lebar kanvas {dims[0]}px. Style ini disimpan di <code>clips.caption_style</code> dan dipakai saat rendering (Phase 6).</div>
-                  <div className="flex flex-wrap gap-3 border-t border-border pt-5">
+                  {/* Kartu 1: Tipografi */}
+                  <section className="rounded-xl border border-border bg-background/40 p-4">
+                    <h3 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-[.14em] text-muted-foreground"><Type size={13} className="text-primary" />Tipografi</h3>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="fontFamily">Font</label><select id="fontFamily" value={style.font_family} onChange={(e) => updateStyle("font_family", e.target.value)} className="select">{FONTS.map((font) => <option key={font} value={font} style={{ fontFamily: font }}>{font}</option>)}</select></div>
+                      <div><label className="mb-2 block text-sm font-medium" htmlFor="captionMode">Mode caption</label><select id="captionMode" value={captionMode} onChange={(e) => { pushHistory(); setCaptionMode(e.target.value); setDirtyStyle(true); }} className="select">{Object.entries(CAPTION_MODE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></div>
+                      <div className="sm:col-span-2">
+                        <label className="mb-2 block text-sm font-medium" htmlFor="captionTemplate">Template</label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select id="captionTemplate" value={templateId} onChange={(e) => applyTemplate(e.target.value)} className="select min-w-[180px] flex-1"><option value="">Custom / default</option>{templates.map((template) => <option key={template.id} value={template.id}>{template.name}{template.is_builtin ? " · built-in" : ""}</option>)}</select>
+                          <Button type="button" variant="outline" className="px-2.5 py-2 text-xs" onClick={saveCurrentAsTemplate}><Save size={12} className="mr-1.5" />Simpan template</Button>
+                          {templateId && !templates.find((t) => t.id === templateId)?.is_builtin && <button type="button" onClick={() => removeCustomTemplate(templateId, templates.find((t) => t.id === templateId)?.name || "template")} className="text-xs text-red-300 hover:underline"><Trash2 size={12} className="mr-1 inline" />Hapus custom</button>}
+                        </div>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <label className="text-sm font-medium" htmlFor="fontSize">Ukuran font</label>
+                          <span className="rounded-md border border-border bg-background px-2 py-0.5 font-mono text-xs text-primary">{style.font_size}px <span className="text-muted-foreground">/ kanvas {dims[0]}px</span></span>
+                        </div>
+                        <input id="fontSize" type="range" min={24} max={120} step={1} value={style.font_size} onChange={(e) => updateStyle("font_size", Number(e.target.value))} className="w-full accent-[hsl(var(--primary))]" />
+                      </div>
+                    </div>
+                    <div className="mt-4 flex flex-wrap gap-6 border-t border-border pt-3">
+                      <Toggle label="Bold" checked={style.bold} onChange={(v) => updateStyle("bold", v)} />
+                      <Toggle label="HURUF BESAR" checked={style.uppercase} onChange={(v) => updateStyle("uppercase", v)} />
+                    </div>
+                  </section>
+
+                  {/* Kartu 2: Pratinjau gaya */}
+                  <section className="rounded-xl border border-border bg-background/40 p-4">
+                    <h3 className="mb-3 text-xs font-semibold uppercase tracking-[.14em] text-muted-foreground">Pratinjau gaya</h3>
+                    <div className="grid min-h-[96px] place-items-center rounded-lg px-4 py-5" style={{ background: "linear-gradient(135deg,#0f172a 0%,#1e293b 55%,#334155 100%)" }}>
+                      <span style={{ fontFamily: `'${style.font_family}', sans-serif`, fontSize: `${Math.max(14, Math.min(42, Math.round(style.font_size * 0.55)))}px`, fontWeight: style.bold ? 800 : 400, lineHeight: 1.2, textTransform: style.uppercase ? "uppercase" : "none", color: style.text_color, WebkitTextStroke: `${Math.max(0, style.outline_width * 0.55)}px ${style.outline_color}`, paintOrder: "stroke fill", backgroundColor: style.background_opacity > 0 ? hexToRgba(style.background_color, style.background_opacity) : "transparent", padding: style.background_opacity > 0 ? "0.15em 0.4em" : 0, borderRadius: 8, textAlign: "center", overflowWrap: "anywhere" }}>Contoh caption gaya ini</span>
+                    </div>
+                  </section>
+
+                  {/* Kartu 3: Warna & Garis */}
+                  <section className="rounded-xl border border-border bg-background/40 p-4">
+                    <h3 className="mb-3 text-xs font-semibold uppercase tracking-[.14em] text-muted-foreground">Warna & garis</h3>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <ColorField id="textColor" label="Warna teks" value={style.text_color} onChange={(v) => updateStyle("text_color", v)} />
+                      <ColorField id="highlightColor" label="Highlight kata aktif" value={style.highlight_color} onChange={(v) => updateStyle("highlight_color", v)} />
+                      <ColorField id="outlineColor" label="Warna outline" value={style.outline_color} onChange={(v) => updateStyle("outline_color", v)} />
+                      <ColorField id="bgColor" label="Warna background" value={style.background_color} onChange={(v) => updateStyle("background_color", v)} />
+                    </div>
+                    <div className="mt-4">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <label className="text-sm font-medium" htmlFor="outlineWidth">Tebal outline</label>
+                        <span className="rounded-md border border-border bg-background px-2 py-0.5 font-mono text-xs text-primary">{style.outline_width}px</span>
+                      </div>
+                      <input id="outlineWidth" type="range" min={0} max={10} step={1} value={style.outline_width} onChange={(e) => updateStyle("outline_width", Number(e.target.value))} className="w-full accent-[hsl(var(--primary))]" />
+                    </div>
+                  </section>
+
+                  {/* Kartu 4: Posisi & Latar */}
+                  <section className="rounded-xl border border-border bg-background/40 p-4">
+                    <h3 className="mb-3 text-xs font-semibold uppercase tracking-[.14em] text-muted-foreground">Posisi & latar</h3>
+                    <div>
+                      <span className="mb-2 block text-sm font-medium">Posisi subtitle</span>
+                      <div className="grid grid-cols-3 gap-2">{(["top", "middle", "bottom"] as const).map((position) => <button key={position} type="button" onClick={() => updateStyle("position", position)} className={cn("rounded-lg border px-3 py-2 text-sm transition", style.position === position ? "border-primary bg-primary/10 font-medium text-primary" : "border-border text-muted-foreground hover:bg-muted")}>{{ top: "Atas", middle: "Tengah", bottom: "Bawah" }[position]}</button>)}</div>
+                    </div>
+                    <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                      <div>
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <label className="text-sm font-medium" htmlFor="marginV">Margin vertikal</label>
+                          <span className="rounded-md border border-border bg-background px-2 py-0.5 font-mono text-xs text-primary">{style.margin_v}%</span>
+                        </div>
+                        <input id="marginV" type="range" min={3} max={30} step={1} value={style.margin_v} onChange={(e) => updateStyle("margin_v", Number(e.target.value))} className="w-full accent-[hsl(var(--primary))]" />
+                      </div>
+                      <div>
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <label className="text-sm font-medium" htmlFor="bgOpacity">Opacity background</label>
+                          <span className="rounded-md border border-border bg-background px-2 py-0.5 font-mono text-xs text-primary">{Math.round(style.background_opacity * 100)}%</span>
+                        </div>
+                        <input id="bgOpacity" type="range" min={0} max={0.85} step={0.05} value={style.background_opacity} onChange={(e) => updateStyle("background_opacity", Number(e.target.value))} className="w-full accent-[hsl(var(--primary))]" />
+                        {style.background_opacity === 0 && <p className="mt-1 text-[11px] text-muted-foreground">0% = tanpa background.</p>}
+                      </div>
+                    </div>
+                  </section>
+
+                  <p className="rounded-lg border border-border bg-background/50 p-3 text-xs leading-5 text-muted-foreground">Preview di panel kiri memakai video asli dengan skala font relatif terhadap lebar kanvas {dims[0]}px. Style disimpan di <code>clips.caption_style</code> dan dipakai saat render final maupun draft preview.</p>
+                  <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
                     <Button type="button" onClick={() => saveStyle()} disabled={busy === "style" || !dirtyStyle}>{busy === "style" ? <Loader2 size={15} className="mr-2 animate-spin" /> : <Save size={15} className="mr-2" />}Simpan Style</Button>
                     <Button type="button" variant="outline" onClick={() => { setStyle({ ...DEFAULT_STYLE }); setDirtyStyle(true); }}>Reset ke Default</Button>
                     {dirtyStyle && <span className="self-center text-xs text-amber-300">Style belum disimpan — preview memakai nilai sementara.</span>}
@@ -1408,5 +1462,18 @@ function SubtitleOverlay({ caption, style, aspect, canvasW, mode, time }: { capt
 }
 function Field({ label, htmlFor, children }: { label: string; htmlFor: string; children: React.ReactNode }) { return <div><label className="mb-2 block text-xs font-medium text-muted-foreground" htmlFor={htmlFor}>{label}</label>{children}</div>; }
 function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }) { return <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="size-4 accent-[hsl(var(--primary))]" />{label}</label>; }
-function ColorField({ id, label, value, onChange }: { id: string; label: string; value: string; onChange: (value: string) => void }) { return <div><label className="mb-2 block text-sm font-medium" htmlFor={id}>{label}</label><div className="flex items-center gap-2"><input id={id} type="color" value={/^#[0-9a-fA-F]{6}$/.test(value) ? value : "#000000"} onChange={(e) => onChange(e.target.value.toUpperCase())} className="h-[38px] w-12 cursor-pointer rounded-lg border border-border bg-background" /><Input value={value} onChange={(e) => onChange(e.target.value.toUpperCase())} maxLength={7} className="font-mono" /></div></div>; }
+function ColorField({ id, label, value, onChange }: { id: string; label: string; value: string; onChange: (value: string) => void }) {
+  const valid = /^#[0-9a-fA-F]{6}$/.test(value);
+  return (
+    <div className="rounded-lg border border-border bg-background/60 p-3">
+      <label className="mb-2 block text-xs font-medium text-muted-foreground" htmlFor={`${id}-hex`}>{label}</label>
+      <div className="flex items-center gap-2">
+        <label className="relative size-9 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-border shadow-inner ring-offset-background transition hover:ring-2 hover:ring-primary/40" style={{ backgroundColor: valid ? value : "#000000" }} title={`Pilih ${label}`}>
+          <input aria-label={`Pilih ${label}`} type="color" value={valid ? value : "#000000"} onChange={(e) => onChange(e.target.value.toUpperCase())} className="absolute inset-0 size-full cursor-pointer opacity-0" />
+        </label>
+        <Input id={`${id}-hex`} value={value} onChange={(e) => onChange(e.target.value.toUpperCase())} maxLength={7} aria-label={`${label} (hex)`} className={cn("h-9 min-w-0 flex-1 font-mono text-xs uppercase", !valid && "border-red-400/60 focus:border-red-400 focus:ring-red-400/20")} />
+      </div>
+    </div>
+  );
+}
 function Info({ label, value }: { label: string; value: string }) { return <div><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-0.5 font-medium">{value}</dd></div>; }

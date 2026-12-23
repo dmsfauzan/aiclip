@@ -39,7 +39,15 @@ html:not(.dark) .text-emerald-300, html:not(.dark) .text-emerald-200 { color: #0
 html:not(.dark) .text-red-300, html:not(.dark) .text-red-200 { color: #b91c1c; }
 html:not(.dark) .text-sky-300 { color: #0369a1; }
 html:not(.dark) .shadow-glow { box-shadow: 0 0 30px hsl(194 96% 38% / .16); }
+html { color-scheme: dark; }
+html:not(.dark) { color-scheme: light; }
 button, input, textarea, select { font: inherit; }
+input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus, textarea:-webkit-autofill, select:-webkit-autofill {
+  -webkit-text-fill-color: hsl(var(--foreground));
+  -webkit-box-shadow: 0 0 0 1000px hsl(var(--background)) inset;
+  caret-color: hsl(var(--foreground));
+  transition: background-color 9999s ease-out 0s;
+}
 ::selection { background: hsl(var(--primary) / .3); }
 
 @layer components {
