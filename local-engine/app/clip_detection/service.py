@@ -228,39 +228,67 @@ async def run_detection(video_id: str, options: DetectionOptions, jobs: JobRegis
             job_id, 5,
             f"Menganalisis {len(windows)} jendela transkrip dengan {ai_config['provider']} ({ai_config['model']})...",
         )
-        collected: list[DraftCandidate] = []
+        concurrency = max(1, min(5, int(settings.ai_detection_concurrency or 1)))
+        semaphore = asyncio.Semaphore(concurrency)
+        stop_event = asyncio.Event()
+        completed_count = 0
         failed_windows: list[dict] = []
         rejected_total = 0
-        for window in windows:
-            if jobs.is_cancelled(job_id):
-                raise AppError("DETECTION_CANCELLED", "Deteksi klip dibatalkan.", 499)
-            jobs.update_progress(
-                job_id,
-                5 + (window.index / len(windows)) * 80,
-                f"Menganalisis jendela {window.index + 1}/{len(windows)} "
-                f"({_format_ts(window.start_time)}–{_format_ts(window.end_time)})...",
-            )
-            try:
-                candidates, rejected = await _analyze_window(
-                    manager, ai_config, window,
-                    window_count=len(windows), options=options, language=language, transcript_duration=transcript_duration,
-                )
-            except OutputParseError as exc:
-                logger.warning("Window %s gagal diparse: %s", window.index, exc)
-                failed_windows.append({"window": window.index, "error": str(exc)})
-                continue
-            except ProviderUnavailableError:
-                raise
-            except AppError:
-                raise
-            except Exception as exc:
-                logger.exception("Provider AI gagal saat menganalisis window %s", window.index)
-                raise AppError("AI_PROVIDER_FAILED", f"Provider AI gagal saat menganalisis transkrip: {exc}", 502) from exc
-            rejected_total += rejected
-            collected.extend(candidates)
+        collected: list[DraftCandidate] = []
+        fatal_errors: list[tuple[int, Exception]] = []
+        results: list[tuple[int, list[DraftCandidate], int]] = []
+        jobs.update_progress(job_id, 5, f"Menganalisis {len(windows)} jendela transkrip (paralel {concurrency})...")
 
+        async def analyze_one(window: TranscriptWindow) -> None:
+            nonlocal completed_count, rejected_total
+            async with semaphore:
+                if jobs.is_cancelled(job_id):
+                    fatal_errors.append((window.index, AppError("DETECTION_CANCELLED", "Deteksi klip dibatalkan.", 499)))
+                    stop_event.set()
+                    return
+                if stop_event.is_set():
+                    return
+                try:
+                    candidates, rejected = await _analyze_window(
+                        manager, ai_config, window,
+                        window_count=len(windows), options=options, language=language, transcript_duration=transcript_duration,
+                    )
+                except OutputParseError as exc:
+                    logger.warning("Window %s gagal diparse: %s", window.index, exc)
+                    failed_windows.append({"window": window.index, "error": str(exc)})
+                except ProviderUnavailableError as exc:
+                    fatal_errors.append((window.index, exc))
+                    stop_event.set()
+                except AppError as exc:
+                    fatal_errors.append((window.index, exc))
+                    stop_event.set()
+                except Exception as exc:
+                    logger.exception("Provider AI gagal saat menganalisis window %s", window.index)
+                    fatal_errors.append((
+                        window.index,
+                        AppError("AI_PROVIDER_FAILED", f"Provider AI gagal saat menganalisis transkrip: {exc}", 502),
+                    ))
+                    stop_event.set()
+                else:
+                    results.append((window.index, candidates, rejected))
+                    rejected_total += rejected
+                completed_count += 1
+                jobs.update_progress(
+                    job_id,
+                    5 + (completed_count / len(windows)) * 80,
+                    f"Menganalisis transkrip: {completed_count}/{len(windows)} jendela selesai"
+                    f" ({_format_ts(window.start_time)}-{_format_ts(window.end_time)})...",
+                )
+
+        await asyncio.gather(*(analyze_one(window) for window in windows))
+
+        if fatal_errors:
+            fatal_errors.sort(key=lambda item: item[0])
+            raise fatal_errors[0][1]
         if jobs.is_cancelled(job_id):
             raise AppError("DETECTION_CANCELLED", "Deteksi klip dibatalkan.", 499)
+        for _index, candidates, _rejected in sorted(results, key=lambda item: item[0]):
+            collected.extend(candidates)
         if not collected:
             if failed_windows or rejected_total:
                 raise AppError(

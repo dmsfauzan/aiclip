@@ -344,6 +344,27 @@ async def _download_direct(url: str, destination: Path, job_id: str, jobs: JobRe
         raise AppError("TOO_MANY_REDIRECTS", "Terlalu banyak redirect.", 422)
 
 
+def cleanup_partial_imports(uploads_root: Path | None = None) -> int:
+    """Hapus file parsial/sisa download yang tertinggal (mis. setelah engine berhenti paksa)."""
+    root = uploads_root or (get_settings().data_path / "uploads")
+    if not root.is_dir():
+        return 0
+    removed = 0
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        name = path.name
+        is_partial = name.endswith(".part") or name.endswith(".ytdl") or "-Frag" in name
+        is_empty_source = name.startswith("source.") and path.stat().st_size == 0
+        if is_partial or is_empty_source:
+            try:
+                path.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def _run_ytdlp(url: str, destination: Path, job_id: str, jobs: JobRegistry) -> str:
     settings = get_settings()
     if not settings.enable_ytdlp_import:
@@ -356,7 +377,8 @@ def _run_ytdlp(url: str, destination: Path, job_id: str, jobs: JobRegistry) -> s
         f"best[height<={settings.ytdlp_max_height}]/bestvideo+bestaudio/best"
     )
     command = [
-        python, "-m", "yt_dlp", "--no-playlist", "--no-part", "--restrict-filenames",
+        python, "-m", "yt_dlp", "--no-playlist", "--restrict-filenames",
+        "--continue", "--retries", "10", "--fragment-retries", "10", "--socket-timeout", "30",
         "--max-filesize", f"{settings.max_video_size_mb}M", "-f", format_selector,
         "--merge-output-format", "mp4", "-o", output_template,
     ]

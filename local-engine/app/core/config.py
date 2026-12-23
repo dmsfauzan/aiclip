@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     clip_max_candidates: int = 8
     clip_duration_tolerance: float = 0.2
     clip_max_candidates_per_window: int = 3
+    ai_detection_concurrency: int = 2
 
     # ---- Clip Editor & Smart Crop (PHASE 5) --------------------------------
     crop_max_frames: int = 120

@@ -27,6 +27,7 @@ from app.core.security import LocalOnlyMiddleware, load_or_create_token
 from app.rendering.queue import RenderQueue
 from app.rendering.service import recover_stale_render_jobs
 from app.storage.db import init_db
+from app.video_import import cleanup_partial_imports
 
 logger = get_logger("app")
 
@@ -71,6 +72,9 @@ def create_app(settings: Settings | None = None, *, init_database: bool = True) 
         if init_database:
             init_db()
             recover_stale_render_jobs()
+            removed_partials = cleanup_partial_imports()
+            if removed_partials:
+                logger.info("Import cleanup: %s file parsial dihapus", removed_partials)
         app.state.started_at = time.time()
 
         bus = EventBus()
