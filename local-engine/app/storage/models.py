@@ -208,6 +208,7 @@ class Clip(Base):
     watermark: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     progress_bar: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     ai_copy: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    caption_translation: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     caption_style: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     crop_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     crop_analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -366,6 +367,23 @@ class LocalPreference(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class JobHistory(Base):
+    """Riwayat job persisten (import, transkripsi, deteksi, auto pipeline, dll)."""
+
+    __tablename__ = "job_history"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    job_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    progress: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    message: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    meta: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
 ALL_TABLES = [
     "projects",
     "source_videos",
@@ -378,4 +396,5 @@ ALL_TABLES = [
     "render_outputs",
     "ai_settings",
     "local_preferences",
+    "job_history",
 ]

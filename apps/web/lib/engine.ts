@@ -177,8 +177,18 @@ export const getImportJob = (jobId: string) => engineFetch<ImportJob>(`/api/vide
 export const cancelImportJob = (jobId: string) => engineFetch<ImportJob>(`/api/video-import-jobs/${jobId}/cancel`, { method: "POST" });
 export const videoAssetUrl = (videoId: string, asset: "thumbnail" | "file") => `${ENGINE_URL}/api/videos/${videoId}/${asset}?token=${encodeURIComponent(engineToken)}`;
 
+export type JobHistoryItem = { id: string; type: string; status: "pending" | "processing" | "completed" | "failed" | "cancelled"; progress: number; message: string; result: any; error: { code: string; message: string } | null; meta?: Record<string, any>; created_at: string; updated_at: string; source?: "memory" | "history" };
 export const getJob = (jobId: string) => engineFetch<ImportJob>(`/api/jobs/${jobId}`);
 export const cancelJob = (jobId: string) => engineFetch<ImportJob>(`/api/jobs/${jobId}/cancel`, { method: "POST" });
+export const getJobs = (params: { type?: string; limit?: number } = {}) => {
+  const query = new URLSearchParams();
+  if (params.type) query.set("type", params.type);
+  if (params.limit) query.set("limit", String(params.limit));
+  return engineFetch<{ items: JobHistoryItem[] }>(`/api/jobs${query.toString() ? `?${query.toString()}` : ""}`);
+};
+export type CaptionTranslation = { language: string; language_label: string; items: Array<{ start_time: number; end_time: number; text: string }>; count: number; provider: string; model: string; generated_at: string };
+export const translateCaptions = (clipId: string, targetLanguage: string) => engineFetch<CaptionTranslation>(`/api/clips/${clipId}/captions/translate`, { method: "POST", body: JSON.stringify({ target_language: targetLanguage }) });
+export const applyCaptionTranslation = (clipId: string, bilingual: boolean) => engineFetch<any>(`/api/clips/${clipId}/captions/translate/apply`, { method: "POST", body: JSON.stringify({ bilingual }) });
 
 // ---------------------------------------------------------------- transcription (PHASE 3)
 export type TranscriptSegment = { id: string; index: number; start_time: number; end_time: number; text: string };

@@ -7,10 +7,10 @@ import { Badge, Button, Card, Input, SectionTitle } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/app-store";
 import {
-  analyzeClipCrop, AICopy, BrandAsset, ClipCandidate, createCaptionTemplate, createClipFromCandidate, deleteAsset, deleteCaptionTemplate, deleteClip as apiDeleteClip,
+  analyzeClipCrop, AICopy, applyCaptionTranslation, BrandAsset, CaptionTranslation, ClipCandidate, createCaptionTemplate, createClipFromCandidate, deleteAsset, deleteCaptionTemplate, deleteClip as apiDeleteClip,
   deleteMusic, downloadCaptionFile, generateAICopy, getAssets, getCaptionTemplates, getClip, getClipCandidates, getClips, getMusic, getRenderPresets, getTimelineFrames,
   getTranscriptWords, getVideos, getWaveform, getEngineUrl, getEngineToken, importCaptions, mergeCaptions, MusicTrack, previewRenderClip, putClipCaptions, renderBatch, renderClip, RenderPreset,
-  resyncClipCaptions, savePreference, SourceVideo, splitCaption, updateClip, uploadAsset, uploadMusic, videoAssetUrl,
+  resyncClipCaptions, savePreference, SourceVideo, splitCaption, translateCaptions, updateClip, uploadAsset, uploadMusic, videoAssetUrl,
 } from "@/lib/engine";
 import { cropAt, formatTimecode, targetDimensions, type CropPlan, type CropRect } from "@/lib/crop";
 
@@ -103,6 +103,10 @@ export default function ClipEditorPage() {
   const [copyPlatform, setCopyPlatform] = useState("general");
   const [copyLanguage, setCopyLanguage] = useState("auto");
   const [timelineZoom, setTimelineZoom] = useState(1);
+  const [translateLang, setTranslateLang] = useState("en");
+  const [bilingual, setBilingual] = useState(false);
+  const [translation, setTranslation] = useState<CaptionTranslation | null>(null);
+  const [translating, setTranslating] = useState(false);
   const [dirtyExtras, setDirtyExtras] = useState(false);
   const [draftInfo, setDraftInfo] = useState<{ savedAt: string; data: any } | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement>(null);
@@ -163,6 +167,8 @@ export default function ClipEditorPage() {
     setWatermark({ ...DEFAULT_WATERMARK, ...(data.watermark || {}) });
     setProgressBar({ ...DEFAULT_PROGRESS, ...(data.progress_bar || {}) });
     setAiCopy(data.ai_copy || null);
+    setTranslation(data.caption_translation || null);
+    if (data.caption_translation?.language) setTranslateLang(data.caption_translation.language);
     setCropPlan(data.crop_data || null);
     setDirtyStyle(false);
     setDirtyCaptions(false);
@@ -685,6 +691,29 @@ export default function ClipEditorPage() {
     await run("caption-io", () => downloadCaptionFile(clip.id, format), "Gagal export subtitle.");
   }
 
+  async function translateSubtitle() {
+    if (!clip) return;
+    if (dirtyCaptions) { setError("Simpan perubahan caption terlebih dahulu sebelum menerjemahkan."); return; }
+    if (captions.length === 0) { setError("Belum ada caption untuk diterjemahkan."); return; }
+    setTranslating(true); resetMessages();
+    try {
+      const result = await translateCaptions(clip.id, translateLang);
+      setTranslation(result);
+      setNotice(`${result.count} caption diterjemahkan ke ${result.language_label} (${result.provider}/${result.model}). Periksa pratinjau lalu terapkan.`);
+    } catch (e) { setError(msg(e, "Gagal menerjemahkan subtitle.")); }
+    finally { setTranslating(false); }
+  }
+
+  async function applyTranslation() {
+    if (!clip || !translation) return;
+    const result = await run("caption-op", () => applyCaptionTranslation(clip.id, bilingual), "Gagal menerapkan terjemahan.");
+    if (result) {
+      applyClip(result);
+      setTitle(result.title);
+      setNotice(bilingual ? "Terjemahan diterapkan dalam mode bilingual (asli + terjemahan)." : "Terjemahan diterapkan menggantikan teks caption.");
+    }
+  }
+
   async function onImportSubtitle(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -1129,6 +1158,40 @@ export default function ClipEditorPage() {
                     <input ref={importInputRef} type="file" accept=".srt,.vtt" className="hidden" onChange={onImportSubtitle} />
                     <span className="text-[11px] text-muted-foreground">{transcriptWords.length > 0 ? `${transcriptWords.length} kata bertimestamp tersedia (highlight/karaoke siap)` : "Transkrip belum punya word timestamps"}</span>
                   </div>
+                  <div className="mb-3 rounded-xl border border-border bg-background/40 p-3">
+                    <div className="flex flex-wrap items-end gap-3">
+                      <div>
+                        <label className="mb-1.5 block text-xs font-medium text-muted-foreground" htmlFor="translateLang">Terjemahkan subtitle ke</label>
+                        <select id="translateLang" value={translateLang} onChange={(e) => setTranslateLang(e.target.value)} className="select w-44 py-1.5 text-xs">
+                          <option value="en">English</option>
+                          <option value="id">Bahasa Indonesia</option>
+                          <option value="ms">Bahasa Melayu</option>
+                          <option value="zh">Chinese (Simplified)</option>
+                          <option value="ja">Japanese</option>
+                          <option value="ko">Korean</option>
+                          <option value="ar">Arabic</option>
+                          <option value="es">Spanish</option>
+                        </select>
+                      </div>
+                      <label className="flex cursor-pointer items-center gap-2 pb-1.5 text-xs"><input type="checkbox" className="size-3.5 accent-[hsl(var(--primary))]" checked={bilingual} onChange={(e) => setBilingual(e.target.checked)} />Bilingual (asli + terjemahan)</label>
+                      <Button type="button" variant="outline" className="px-2.5 py-1.5 text-xs" onClick={translateSubtitle} disabled={translating || busy === "caption-op" || captions.length === 0}>{translating ? <Loader2 size={13} className="mr-1.5 animate-spin" /> : <Sparkles size={13} className="mr-1.5" />}{translating ? "Menerjemahkan..." : "Terjemahkan Subtitle"}</Button>
+                      {translation && <span className="pb-1.5 text-[11px] text-muted-foreground">{translation.count} caption · {translation.language_label} · {translation.provider}/{translation.model}</span>}
+                    </div>
+                    {translation && translation.items.length > 0 && (
+                      <div className="mt-3 border-t border-border pt-3">
+                        <ul className="max-h-36 space-y-1 overflow-y-auto pr-1 text-xs">
+                          {translation.items.map((item, i) => (
+                            <li key={i} className="flex gap-2 rounded-md border border-border/70 px-2 py-1"><span className="shrink-0 font-mono text-[10px] text-muted-foreground">{item.start_time.toFixed(1)}–{item.end_time.toFixed(1)}</span><span className="min-w-0 flex-1">{bilingual ? `${captions[i]?.text ?? ""} / ${item.text}` : item.text}</span></li>
+                          ))}
+                        </ul>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <Button type="button" className="px-2.5 py-1.5 text-xs" onClick={applyTranslation} disabled={busy === "caption-op"}>{busy === "caption-op" ? <Loader2 size={12} className="mr-1.5 animate-spin" /> : <Save size={12} className="mr-1.5" />}Terapkan Terjemahan</Button>
+                          <Button type="button" variant="outline" className="px-2.5 py-1.5 text-xs" onClick={() => setTranslation(null)}>Tutup Pratinjau</Button>
+                          <span className="self-center text-[11px] text-muted-foreground">Terapkan akan mengganti {captions.length} caption tersimpan{bilingual ? " dengan teks asli + terjemahan." : " dengan teks terjemahan."}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <p className="mb-3 text-xs text-muted-foreground">Waktu relatif terhadap awal klip (0–{clip.duration.toFixed(2)} dtk). Klik “Ambil” untuk memakai posisi playhead. Preview di kiri diperbarui langsung tanpa menunggu simpan. Pecah/gabung & import membutuhkan caption tersimpan (simpan dulu perubahan).</p>
                   {captions.length === 0 ? (
                     <div className="grid flex-1 place-items-center rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted-foreground">Belum ada caption. Tambah manual di playhead atau sinkronkan dari transkrip.</div>
@@ -1456,7 +1519,7 @@ function SubtitleOverlay({ caption, style, aspect, canvasW, mode, time }: { capt
   }
   return (
     <div className="pointer-events-none absolute inset-x-0 z-10 flex justify-center px-[5%] text-center" style={positionStyle}>
-      <span style={{ fontFamily: `'${style.font_family}', sans-serif`, fontSize, fontWeight: style.bold ? 800 : 400, lineHeight: 1.2, textTransform: useWords || style.uppercase ? "uppercase" : "none", color: style.text_color, WebkitTextStrokeWidth: `${outline}px`, WebkitTextStrokeColor: style.outline_color, paintOrder: "stroke fill", backgroundColor: background, padding: background === "transparent" ? 0 : `${fontSize * 0.12}px ${fontSize * 0.3}px`, borderRadius: Math.max(3, fontSize * 0.16), textShadow: outline > 0 ? `0 ${outline * 0.6}px ${outline}px rgba(0,0,0,.45)` : undefined, overflowWrap: "anywhere" }}>{content}</span>
+      <span style={{ fontFamily: `'${style.font_family}', sans-serif`, fontSize, fontWeight: style.bold ? 800 : 400, lineHeight: 1.2, whiteSpace: "pre-line", textTransform: useWords || style.uppercase ? "uppercase" : "none", color: style.text_color, WebkitTextStrokeWidth: `${outline}px`, WebkitTextStrokeColor: style.outline_color, paintOrder: "stroke fill", backgroundColor: background, padding: background === "transparent" ? 0 : `${fontSize * 0.12}px ${fontSize * 0.3}px`, borderRadius: Math.max(3, fontSize * 0.16), textShadow: outline > 0 ? `0 ${outline * 0.6}px ${outline}px rgba(0,0,0,.45)` : undefined, overflowWrap: "anywhere" }}>{content}</span>
     </div>
   );
 }

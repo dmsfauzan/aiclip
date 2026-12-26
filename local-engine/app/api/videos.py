@@ -34,8 +34,8 @@ from app.video_import import (
 router = APIRouter(tags=["videos"])
 
 
-def _new_job(request: Request, job_type: str):
-    return request.app.state.jobs.create(job_type, "Menunggu import video")
+def _new_job(request: Request, job_type: str, meta: dict | None = None):
+    return request.app.state.jobs.create(job_type, "Menunggu import video", meta=meta)
 
 
 def _ensure_import_slot(request: Request) -> None:
@@ -61,7 +61,7 @@ async def upload_video(project_id: str, request: Request, allow_duplicate: bool 
     validate_extension(filename, VIDEO_EXTENSIONS)
     ensure_free_space(file.size or 0, path=settings.data_path, reserve_mb=settings.disk_reserve_mb)
     video_id = uuid.uuid4().hex
-    job = _new_job(request, "video_import")
+    job = _new_job(request, "video_import", {"kind": "upload", "project_id": project_id, "filename": filename})
     destination = _source_dir(project_id, video_id) / filename
     bytes_written = 0
     try:
@@ -90,7 +90,10 @@ async def import_video_url(project_id: str, payload: VideoUrlImport, request: Re
     source_type = payload.source_type
     validate_remote_url(payload.url)
     video_id = uuid.uuid4().hex
-    job = _new_job(request, "video_import")
+    job = _new_job(request, "video_import", {
+        "kind": "url", "project_id": project_id, "url": payload.url, "source_type": source_type,
+        "filename": payload.filename, "allow_duplicate": payload.allow_duplicate,
+    })
     import_request = ImportRequest(project_id, source_type, payload.url, payload.filename, payload.allow_duplicate)
     asyncio.create_task(process_url(project_id, video_id, import_request, request.app.state.jobs, job.id))
     return {"job_id": job.id, "source_video_id": video_id, "status": "pending", "source_type": source_type}

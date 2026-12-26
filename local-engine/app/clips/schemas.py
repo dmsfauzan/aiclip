@@ -214,6 +214,22 @@ class AICopyRequest(BaseModel):
     language: Literal["auto", "id", "en"] = "auto"
 
 
+class CaptionTranslateRequest(BaseModel):
+    target_language: str = Field(default="en", min_length=2, max_length=16)
+
+    @field_validator("target_language")
+    @classmethod
+    def clean_target_language(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not cleaned:
+            raise ValueError("Bahasa target wajib diisi.")
+        return cleaned
+
+
+class CaptionTranslateApplyRequest(BaseModel):
+    bilingual: bool = False
+
+
 class CaptionTemplateCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     mode: CaptionMode = "normal"

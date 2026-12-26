@@ -1,24 +1,52 @@
-"""Endpoint job (status, daftar, cancel) + WebSocket progress."""
+"""Endpoint job (status, daftar, cancel, riwayat persisten) + WebSocket progress."""
 from __future__ import annotations
 
 import asyncio
 
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 
+from app.core.errors import NotFoundError
+from app.core.job_history import get_history, list_history
 from app.core.security import is_allowed_origin, is_local_host, token_matches
 
 router = APIRouter(tags=["jobs"])
 
 
 @router.get("/jobs")
-def list_jobs(request: Request) -> dict:
+def list_jobs(request: Request, type: str | None = None, limit: int = 100) -> dict:
     registry = request.app.state.jobs
-    return {"items": [job.to_dict() for job in registry.list()]}
+    memory = []
+    for job in registry.list():
+        if type and job.job_type != type:
+            continue
+        item = job.to_dict()
+        item["source"] = "memory"
+        memory.append(item)
+    seen = {item["id"] for item in memory}
+    history = []
+    try:
+        for item in list_history(job_type=type, limit=limit):
+            if item["id"] in seen:
+                continue
+            item["source"] = "history"
+            history.append(item)
+    except Exception:  # pragma: no cover - DB opsional untuk daftar job
+        history = []
+    items = memory + history
+    items.sort(key=lambda item: item.get("updated_at") or "", reverse=True)
+    return {"items": items[: max(1, min(500, limit))]}
 
 
 @router.get("/jobs/{job_id}")
 def get_job(job_id: str, request: Request) -> dict:
-    return request.app.state.jobs.get(job_id).to_dict()
+    registry = request.app.state.jobs
+    try:
+        return registry.get(job_id).to_dict()
+    except NotFoundError:
+        item = get_history(job_id)
+        if item is None:
+            raise
+        return item
 
 
 @router.post("/jobs/{job_id}/cancel")

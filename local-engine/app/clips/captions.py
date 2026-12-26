@@ -136,7 +136,8 @@ def validate_captions(items: list[dict], clip_duration: float, *, max_items: int
         try:
             start = float(item["start_time"])
             end = float(item["end_time"])
-            text = " ".join(str(item["text"]).split())
+            raw_text = str(item["text"])
+            text = "\n".join(" ".join(line.split()) for line in raw_text.splitlines() if line.strip())
         except (KeyError, TypeError, ValueError):
             errors.append(f"Item {index}: format caption tidak valid.")
             continue

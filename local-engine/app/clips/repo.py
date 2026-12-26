@@ -104,6 +104,7 @@ def clip_detail(clip: Clip, video: SourceVideo) -> dict:
         "watermark": {**DEFAULT_WATERMARK, **(clip.watermark or {})},
         "progress_bar": {**DEFAULT_PROGRESS_BAR, **(clip.progress_bar or {})},
         "ai_copy": clip.ai_copy,
+        "caption_translation": getattr(clip, "caption_translation", None),
         "video": {
             "id": video.id,
             "original_filename": video.original_filename,

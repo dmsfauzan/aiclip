@@ -13,6 +13,8 @@ from app.clips.schemas import (
     CaptionsReplace,
     CaptionTemplateCreate,
     CaptionTemplateUpdate,
+    CaptionTranslateApplyRequest,
+    CaptionTranslateRequest,
     ClipCreate,
     ClipUpdate,
 )
@@ -115,6 +117,20 @@ def post_resync_captions(clip_id: str, session: Session = Depends(db_dependency)
 @router.post("/clips/{clip_id}/crop/analyze")
 def post_analyze_crop(clip_id: str, session: Session = Depends(db_dependency)) -> dict:
     return service.analyze_crop(session, clip_id)
+
+
+@router.post("/clips/{clip_id}/captions/translate")
+async def post_translate_captions(clip_id: str, payload: CaptionTranslateRequest | None = None, session: Session = Depends(db_dependency)) -> dict:
+    from app.ai.translation import translate_clip_captions
+
+    body = payload or CaptionTranslateRequest()
+    return await translate_clip_captions(session, clip_id, target_language=body.target_language)
+
+
+@router.post("/clips/{clip_id}/captions/translate/apply")
+def post_apply_translation(clip_id: str, payload: CaptionTranslateApplyRequest | None = None, session: Session = Depends(db_dependency)) -> dict:
+    body = payload or CaptionTranslateApplyRequest()
+    return service.apply_caption_translation(session, clip_id, bilingual=body.bilingual)
 
 
 @router.post("/clips/{clip_id}/ai-copy")

@@ -52,6 +52,7 @@ class Job:
     created_at: datetime = field(default_factory=utcnow)
     updated_at: datetime = field(default_factory=utcnow)
     cancel_requested: bool = False
+    meta: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -62,6 +63,7 @@ class Job:
             "message": self.message,
             "result": self.result,
             "error": self.error,
+            "meta": self.meta,
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
         }
@@ -115,18 +117,28 @@ class EventBus:
 
 
 class JobRegistry:
-    def __init__(self, bus: EventBus | None = None) -> None:
+    def __init__(self, bus: EventBus | None = None, persist=None) -> None:
         self._jobs: "OrderedDict[str, Job]" = OrderedDict()
         self._lock = threading.RLock()
         self.bus = bus or EventBus()
+        self._persist_callback = persist
+
+    def _persist(self, job: Job) -> None:
+        if self._persist_callback is None:
+            return
+        try:
+            self._persist_callback(job)
+        except Exception:  # pragma: no cover - persistensi tidak boleh mematikan job
+            logger.exception("Gagal menyimpan riwayat job %s", job.id)
 
     # ------------------------------------------------------------------ create
-    def create(self, job_type: str, message: str = "Menunggu antrean", job_id: str | None = None) -> Job:
-        job = Job(id=job_id or uuid.uuid4().hex, job_type=job_type, message=message)
+    def create(self, job_type: str, message: str = "Menunggu antrean", job_id: str | None = None, meta: dict | None = None) -> Job:
+        job = Job(id=job_id or uuid.uuid4().hex, job_type=job_type, message=message, meta=meta or {})
         with self._lock:
             self._jobs[job.id] = job
             while len(self._jobs) > MAX_JOBS_IN_MEMORY:
                 self._evict_oldest()
+        self._persist(job)
         self._publish("job.created", job)
         return job
 
@@ -159,6 +171,7 @@ class JobRegistry:
             job.message = message
             job.progress = max(job.progress, 0.0)
             job.updated_at = utcnow()
+        self._persist(job)
         self._publish("job.updated", job)
         return job
 
@@ -172,6 +185,7 @@ class JobRegistry:
             if message:
                 job.message = message
             job.updated_at = utcnow()
+        self._persist(job)
         self._publish("job.updated", job)
         return job
 
@@ -185,6 +199,7 @@ class JobRegistry:
             job.message = message
             job.result = result
             job.updated_at = utcnow()
+        self._persist(job)
         self._publish("job.updated", job)
         return job
 
@@ -197,6 +212,7 @@ class JobRegistry:
             job.message = message
             job.error = {"code": code, "message": message}
             job.updated_at = utcnow()
+        self._persist(job)
         self._publish("job.updated", job)
         return job
 
@@ -209,7 +225,8 @@ class JobRegistry:
             job.status = JobStatus.cancelled
             job.message = "Dibatalkan oleh pengguna"
             job.updated_at = utcnow()
-            self._publish("job.updated", job)
+        self._persist(job)
+        self._publish("job.updated", job)
         return job
 
     def is_cancelled(self, job_id: str) -> bool:

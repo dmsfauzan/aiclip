@@ -2,7 +2,7 @@
 import { DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button, Card, Input, SectionTitle } from "@/components/ui";
 import {
-  cancelImportJob, deleteVideo, getImportJob, getVideos, ImportJob, importVideoFromUrl, SourceVideo,
+  cancelImportJob, cancelJob, deleteVideo, getImportJob, getJob, getJobs, getVideos, ImportJob, importVideoFromUrl, JobHistoryItem, SourceVideo,
   uploadVideoFile, videoAssetUrl,
 } from "@/lib/engine";
 import { useAppStore } from "@/stores/app-store";
@@ -50,9 +50,25 @@ export default function ImportVideoPage() {
   const [linkType, setLinkType] = useState<"direct_url" | "platform">("direct_url");
   const [filename, setFilename] = useState("");
   const [preview, setPreview] = useState<SourceVideo | null>(null);
+  const [history, setHistory] = useState<JobHistoryItem[]>([]);
+  const [historyBusy, setHistoryBusy] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<{ abort: () => void } | null>(null);
   const aliveRef = useRef(true);
+  const resumedRef = useRef(false);
+
+  const HISTORY_KEY = "clipforge:lastImportJob";
+
+  async function loadHistory() {
+    try { setHistory((await getJobs({ type: "video_import", limit: 20 })).items); } catch { /* riwayat opsional */ }
+  }
+
+  function rememberJob(jobId: string) {
+    try { window.localStorage.setItem(HISTORY_KEY, jobId); } catch { /* ignore */ }
+  }
+  function forgetJob() {
+    try { window.localStorage.removeItem(HISTORY_KEY); } catch { /* ignore */ }
+  }
 
   useEffect(() => {
     aliveRef.current = true;
@@ -73,6 +89,38 @@ export default function ImportVideoPage() {
   }
 
   useEffect(() => { if (token) loadVideos(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [projectId, token]);
+
+  // Muat riwayat job import + lanjutkan job yang masih berjalan setelah refresh halaman.
+  useEffect(() => {
+    if (!token) return;
+    loadHistory();
+    if (resumedRef.current) return;
+    resumedRef.current = true;
+    let stored = "";
+    try { stored = window.localStorage.getItem(HISTORY_KEY) || ""; } catch { /* ignore */ }
+    if (!stored) return;
+    (async () => {
+      try {
+        const current = await getJob(stored);
+        if (!aliveRef.current) return;
+        if (current.status === "pending" || current.status === "processing") {
+          const metaPid = (current as any).meta?.project_id as string | undefined;
+          if (metaPid) setProjectId(metaPid);
+          setBusy(true);
+          setJob(current);
+          const finalJob = await followJob(stored);
+          if (finalJob?.status === "completed") setNotice("Video berhasil diimpor dan diproses.");
+          else if (finalJob?.status === "failed") setError(finalJob.error?.message || "Import video gagal.");
+          if (metaPid) await loadVideos(metaPid); else await loadVideos();
+          refresh().catch(() => undefined);
+          if (finalJob) { setBusy(false); forgetJob(); loadHistory(); }
+        } else {
+          forgetJob();
+        }
+      } catch { forgetJob(); }
+    })();
+    /* eslint-disable-next-line react-hooks/exhaustive-deps */
+  }, [token]);
 
   const detectedType = useMemo(() => (PLATFORM_RE.test(url) ? "platform" : "direct_url"), [url]);
 
@@ -116,10 +164,13 @@ export default function ImportVideoPage() {
       const upload = uploadVideoFile(projectId, file, (ratio) => setUploadRatio(ratio), allowDuplicate);
       uploadRef.current = upload;
       const started = await upload.promise;
+      rememberJob(started.job_id);
       uploadRef.current = null;
       setUploadRatio(1);
       setJob({ id: started.job_id, type: "video_import", status: "pending", progress: 0, message: "Mengunggah selesai, memproses video...", error: null, result: null });
       const finalJob = await followJob(started.job_id);
+      forgetJob();
+      loadHistory();
       if (finalJob?.status === "failed" && finalJob.error?.code === "DUPLICATE_VIDEO" && !allowDuplicate) {
         if (window.confirm(`${finalJob.error.message}\n\nTetap impor salinan video ini?`)) {
           setBusy(false);
@@ -150,7 +201,11 @@ export default function ImportVideoPage() {
     try {
       const sourceType = linkType === "platform" ? "platform" : "direct_url";
       const started = await importVideoFromUrl(projectId, { url: url.trim(), source_type: sourceType, filename: filename.trim() || undefined, allow_duplicate: allowDuplicate } as { url: string; source_type: "direct_url" | "platform"; filename?: string });
+      rememberJob(started.job_id);
+      loadHistory();
       const finalJob = await followJob(started.job_id);
+      forgetJob();
+      loadHistory();
       if (finalJob?.status === "failed" && finalJob.error?.code === "DUPLICATE_VIDEO" && !allowDuplicate) {
         if (window.confirm(`${finalJob.error.message}\n\nTetap impor salinan video ini?`)) {
           setBusy(false);
@@ -163,6 +218,40 @@ export default function ImportVideoPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "Import URL gagal.");
     } finally { setBusy(false); }
+  }
+
+  async function retryHistory(item: JobHistoryItem) {
+    const meta = item.meta || {};
+    if (meta.kind === "url" && meta.url) {
+      const pid = meta.project_id || projectId;
+      if (!pid) { setError("Project untuk job ini tidak ditemukan."); return; }
+      resetProgress();
+      setBusy(true);
+      setHistoryBusy(item.id);
+      try {
+        const started = await importVideoFromUrl(pid, {
+          url: meta.url, source_type: meta.source_type === "platform" ? "platform" : "direct_url",
+          filename: meta.filename || undefined, allow_duplicate: Boolean(meta.allow_duplicate),
+        } as { url: string; source_type: "direct_url" | "platform"; filename?: string });
+        rememberJob(started.job_id);
+        await loadHistory();
+        const finalJob = await followJob(started.job_id);
+        forgetJob();
+        await afterJobFinished(finalJob);
+        await loadHistory();
+      } catch (e) { setError(e instanceof Error ? e.message : "Gagal mengulang import."); }
+      finally { forgetJob(); setBusy(false); setHistoryBusy(""); }
+    } else {
+      setError("Job upload tidak dapat diulang otomatis — unggah ulang file yang sama melalui tab Upload File.");
+    }
+  }
+
+  async function cancelHistory(item: JobHistoryItem) {
+    if (item.status !== "pending" && item.status !== "processing") return;
+    setHistoryBusy(item.id);
+    try { await cancelJob(item.id); if (item.id === job?.id) setBusy(false); await loadHistory(); }
+    catch (e) { setError(e instanceof Error ? e.message : "Gagal membatalkan job."); }
+    finally { setHistoryBusy(""); }
   }
 
   async function onCancel() {
@@ -290,6 +379,46 @@ export default function ImportVideoPage() {
           <p className="mt-4 border-t border-border pt-4 text-xs leading-5 text-muted-foreground">URL yang mengarah ke jaringan lokal/private ditolak (proteksi SSRF). Konten privat, login, atau DRM tidak didukung.</p>
         </Card>
       </div>
+
+      <Card className="mt-6 p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-semibold">Riwayat import</h2>
+            <p className="mt-1 text-xs text-muted-foreground">Status job import tersimpan lokal dan tetap ada setelah refresh. Job yang gagal karena URL bisa diulang.</p>
+          </div>
+          <Button type="button" variant="outline" className="px-2.5 py-1.5 text-xs" onClick={() => loadHistory()}><Clock3 size={13} className="mr-1.5" />Muat ulang riwayat</Button>
+        </div>
+        {history.length === 0 ? <p className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">Belum ada riwayat import.</p> : (
+          <ul className="space-y-2">
+            {history.map((item) => {
+              const meta = item.meta || {};
+              const activeJob = item.status === "pending" || item.status === "processing";
+              const statusLabel = item.status === "pending" ? "Antre" : item.status === "processing" ? "Diproses" : item.status === "completed" ? "Selesai" : item.status === "failed" ? "Gagal" : "Dibatalkan";
+              const tone = item.status === "completed" ? "success" : item.status === "failed" ? "warning" : item.status === "processing" ? "accent" : "neutral";
+              return (
+                <li key={item.id} className="rounded-lg border border-border p-3 text-sm">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={tone as "success" | "warning" | "accent" | "neutral"}>{statusLabel}</Badge>
+                        <Badge>{meta.kind === "url" ? (meta.source_type === "platform" ? "Platform URL" : "Direct URL") : "Upload"}</Badge>
+                        <span className="truncate text-xs font-medium" title={meta.url || meta.filename}>{meta.filename || meta.url || item.id.slice(0, 8)}</span>
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">{item.message}{item.error?.message && item.status === "failed" ? ` — ${item.error.message}` : ""}</p>
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">Diperbarui {new Date(item.updated_at).toLocaleString("id-ID")}{activeJob ? ` · ${Math.round(item.progress)}%` : ""}</p>
+                      {activeJob && <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-primary transition-all" style={{ width: `${Math.max(4, item.progress)}%` }} /></div>}
+                    </div>
+                    <div className="flex shrink-0 gap-2">
+                      {activeJob && <Button type="button" variant="outline" className="px-2.5 py-1.5 text-xs" disabled={historyBusy === item.id} onClick={() => cancelHistory(item)}><X size={12} className="mr-1" />Batalkan</Button>}
+                      {item.status === "failed" && meta.kind === "url" && <Button type="button" variant="outline" className="px-2.5 py-1.5 text-xs" disabled={busy || historyBusy === item.id} onClick={() => retryHistory(item)}>{historyBusy === item.id ? <Loader2 size={12} className="mr-1 animate-spin" /> : <DownloadCloud size={12} className="mr-1" />}Coba Lagi</Button>}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Card>
 
       <div className="mt-8 flex items-center justify-between">
         <div>

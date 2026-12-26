@@ -21,6 +21,7 @@ from app.api import ai, auto_pipeline, clip_detection, clips, health, jobs, medi
 from app.api import settings as settings_api
 from app.core.config import APP_VERSION, Settings, get_settings
 from app.core.errors import AppError
+from app.core.job_history import persist_job, prune_history, recover_interrupted_jobs
 from app.core.jobs import EventBus, JobRegistry
 from app.core.logging import get_logger, setup_logging
 from app.core.security import LocalOnlyMiddleware, load_or_create_token
@@ -75,11 +76,18 @@ def create_app(settings: Settings | None = None, *, init_database: bool = True) 
             removed_partials = cleanup_partial_imports()
             if removed_partials:
                 logger.info("Import cleanup: %s file parsial dihapus", removed_partials)
+            interrupted = recover_interrupted_jobs()
+            if interrupted:
+                logger.info("Job history: %s job terputus ditandai gagal", interrupted)
+            try:
+                prune_history()
+            except Exception:  # pragma: no cover
+                logger.exception("Gagal membersihkan riwayat job lama")
         app.state.started_at = time.time()
 
         bus = EventBus()
         bus.bind_loop(asyncio.get_running_loop())
-        app.state.jobs = JobRegistry(bus)
+        app.state.jobs = JobRegistry(bus, persist=persist_job if init_database else None)
         render_queue = RenderQueue(app.state.jobs, s)
         render_queue.start(asyncio.get_running_loop())
         app.state.render_queue = render_queue

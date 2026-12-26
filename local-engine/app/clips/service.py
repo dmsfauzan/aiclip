@@ -300,6 +300,38 @@ def replace_captions(session: Session, clip_id: str, items: list[dict]) -> dict:
     return _detail(session, clip_id)
 
 
+def apply_caption_translation(session: Session, clip_id: str, *, bilingual: bool = False) -> dict:
+    clip = get_clip_or_404(session, clip_id)
+    payload = getattr(clip, "caption_translation", None)
+    if not isinstance(payload, dict) or not payload.get("items"):
+        raise ConflictError("TRANSLATION_NOT_FOUND", "Belum ada terjemahan untuk clip ini. Jalankan terjemahan terlebih dahulu.")
+    translations = sorted(payload["items"], key=lambda item: float(item.get("start_time", 0.0)))
+    current = sorted(clip.captions, key=lambda c: c.sort_order)
+    if len(translations) != len(current):
+        raise ValidationAppError(
+            "TRANSLATION_MISMATCH",
+            "Jumlah caption berubah sejak terjemahan dibuat. Jalankan ulang terjemahan.",
+        )
+    items: list[dict] = []
+    for caption, translated in zip(current, translations, strict=True):
+        text = str(translated.get("text") or "").strip()
+        if bilingual:
+            text = f"{caption.text.strip()}\n{text}"
+        items.append({
+            "start_time": caption.start_time,
+            "end_time": caption.end_time,
+            "text": text,
+            "edited": True,
+            "words": [],
+        })
+    settings = get_settings()
+    normalized = validate_captions(items, clip.duration, max_items=settings.caption_max_items)
+    _rebuild_captions(session, clip, normalized, force_edited=True)
+    clip.updated_at = datetime.now(timezone.utc)
+    session.commit()
+    return _detail(session, clip_id)
+
+
 def resync_captions(session: Session, clip_id: str) -> dict:
     clip = get_clip_or_404(session, clip_id)
     if _transcript_segments(session, clip.source_video_id) is None:
